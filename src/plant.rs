@@ -1,5 +1,3 @@
-use rand::{RngExt, SeedableRng};
-use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::weather::{self, Climate, Season, Weather};
@@ -107,15 +105,8 @@ impl Stage {
     }
 }
 
-/// Small differences between plants, always the same for the same seed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Traits {
-    pub extra_height: u16,
-    pub first_leaf_left: bool,
-}
-
 /// Only what can't be worked out is stored: the stage follows from the age,
-/// and the traits follow from the seed.
+/// and the looks follow from the seed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plant {
     pub species: Species,
@@ -239,12 +230,12 @@ impl Plant {
         None
     }
 
-    pub fn traits(&self) -> Traits {
-        let mut rng = ChaCha8Rng::seed_from_u64(self.seed);
-        Traits {
-            extra_height: rng.random_range(0..=2),
-            first_leaf_left: rng.random_bool(0.5),
-        }
+    /// How far the plant has grown from a sprout (0) to its full size (1).
+    pub fn maturity(&self) -> f64 {
+        let age = self.age_secs / self.species.slowness();
+        let ends_at = |stage: Stage| stage.ends_at().unwrap_or_default();
+        let start = ends_at(Stage::Sprout);
+        ((age - start) / (ends_at(Stage::Mature) - start)).clamp(0.0, 1.0)
     }
 }
 
@@ -289,10 +280,14 @@ mod tests {
     }
 
     #[test]
-    fn same_seed_gives_same_traits_and_seeds_differ() {
-        let traits = |seed| Plant::new(Species::Sunflower, seed).traits();
-        assert_eq!(traits(42), traits(42));
-        assert!((0..20).any(|seed| traits(seed) != traits(42)));
+    fn maturity_goes_from_sprout_to_bloom() {
+        let at = |days: f64| {
+            let mut plant = Plant::new(Species::Sunflower, 1);
+            plant.age_secs = days * DAY;
+            plant.maturity()
+        };
+        assert_eq!((at(0.0), at(0.25), at(3.0), at(99.0)), (0.0, 0.0, 1.0, 1.0));
+        assert!(close(at(1.625), 0.5));
     }
 
     fn climate(season: Season, weather: Weather) -> Climate {

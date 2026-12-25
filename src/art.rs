@@ -1,189 +1,300 @@
 //! What each plant looks like.
+//!
+//! Stems grow from an L-system: a bud is replaced again and again by a bit of stem
+//! and a new bud. The plant's seed picks the replacements, so every plant gets its
+//! own shape and always keeps it.
 
-use ratatui::{
-    style::{Color, Stylize},
-    text::{Line, Span},
-};
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+use ratatui::style::Color;
 
 use crate::plant::{Plant, Species, Stage};
 
+/// Every plant is this wide, with its stem in the middle column.
+pub const WIDTH: usize = 7;
+
+/// One line of a plant. `None` lets the sky show through.
+pub type Row = [Option<(char, Color)>; WIDTH];
+
 const SEED: Color = Color::Rgb(230, 200, 150);
 const DRY: Color = Color::Rgb(165, 140, 70);
+const BUD: char = 'B';
 
-/// The plant from top to bottom. Every row has an odd width, so centered rows
-/// line up on the stem.
-pub fn plant_lines(plant: &Plant) -> Vec<Line<'static>> {
+/// The look a plant was born with.
+struct Genes {
+    /// The full-grown stem from the root up, one symbol per row.
+    stem: String,
+    head: usize,
+    leaf: Color,
+    petal: Color,
+    left_arm: Option<Arm>,
+    right_arm: Option<Arm>,
+}
+
+#[derive(Clone, Copy)]
+struct Arm {
+    /// Rows between the ground and the arm.
+    base: usize,
+    length: usize,
+}
+
+impl Genes {
+    fn of(plant: &Plant) -> Self {
+        let mut rng = ChaCha8Rng::seed_from_u64(plant.seed);
+        let rounds = match plant.species {
+            Species::Sunflower => rng.random_range(3..=4),
+            Species::Fern => rng.random_range(3..=5),
+            Species::Cactus | Species::Tulip => rng.random_range(2..=3),
+        };
+        let stem = grow(plant.species, rounds, &mut rng);
+        let head = rng.random_range(0..3);
+
+        let leaves: [Color; 3] = match plant.species {
+            Species::Sunflower => [(70, 170, 60), (95, 175, 55), (55, 155, 80)],
+            Species::Fern => [(50, 180, 100), (85, 185, 80), (40, 165, 125)],
+            Species::Cactus => [(60, 155, 90), (90, 160, 85), (55, 145, 120)],
+            Species::Tulip => [(95, 185, 90), (75, 170, 105), (120, 185, 80)],
+        }
+        .map(crate::color::color);
+        let petals: [Color; 4] = match plant.species {
+            Species::Sunflower => [
+                (255, 205, 40),
+                (255, 165, 45),
+                (255, 230, 110),
+                (240, 125, 60),
+            ],
+            Species::Tulip => [
+                (245, 80, 110),
+                (255, 160, 205),
+                (190, 120, 245),
+                (255, 210, 90),
+            ],
+            Species::Cactus | Species::Fern => [
+                (255, 130, 190),
+                (255, 220, 100),
+                (250, 240, 240),
+                (255, 140, 100),
+            ],
+        }
+        .map(crate::color::color);
+
+        let leaf = leaves[rng.random_range(0..leaves.len())];
+        let petal = petals[rng.random_range(0..petals.len())];
+        let mut arm = |chance| {
+            let base = rng.random_range(1..=2);
+            let length = rng.random_range(1..=3);
+            rng.random_bool(chance).then_some(Arm { base, length })
+        };
+        Self {
+            stem,
+            head,
+            leaf: if plant.is_thirsty() { DRY } else { leaf },
+            petal,
+            left_arm: arm(0.85),
+            right_arm: arm(0.85),
+        }
+    }
+
+    /// The part of the stem that has grown so far, from the root up.
+    fn grown(&self, plant: &Plant) -> impl DoubleEndedIterator<Item = char> {
+        let full = self.stem.len();
+        let rows = 1 + (plant.maturity() * (full - 1) as f64) as usize;
+        self.stem[..rows].chars()
+    }
+}
+
+/// Runs the L-system. The symbols are `S` for bare stem, `L` and `R` for a leaf on
+/// one side, `P` for a pair of leaves, and `1` to `4` for the fronds of a fern.
+fn grow(species: Species, rounds: u32, rng: &mut ChaCha8Rng) -> String {
+    let start = match species {
+        Species::Tulip => "PB",
+        _ => "SB",
+    };
+    let choices: &[&str] = match species {
+        Species::Sunflower => &["LSB", "RSB", "SB", "LRB"],
+        Species::Tulip => &["SB", "SSB", "LB", "RB"],
+        Species::Fern => &["1B", "2B", "3B", "4B"],
+        Species::Cactus => &["SB", "SSB"],
+    };
+    rewrite(start.to_string(), choices, rounds, rng).replace(BUD, "")
+}
+
+fn rewrite(plant: String, choices: &[&str], rounds: u32, rng: &mut ChaCha8Rng) -> String {
+    if rounds == 0 {
+        return plant;
+    }
+    let next = plant
+        .chars()
+        .map(|symbol| match symbol {
+            BUD => choices[rng.random_range(0..choices.len())].to_string(),
+            other => other.to_string(),
+        })
+        .collect();
+    rewrite(next, choices, rounds - 1, rng)
+}
+
+/// The plant from top to bottom.
+pub fn plant_rows(plant: &Plant) -> Vec<Row> {
     let stage = plant.stage();
     if stage == Stage::Seed {
-        return vec![Line::from("•").fg(SEED)];
+        return vec![row("•", SEED)];
     }
+    let genes = Genes::of(plant);
     match plant.species {
-        Species::Sunflower | Species::Tulip => flower(plant, stage),
-        Species::Fern => fern(plant, stage),
-        Species::Cactus => cactus(plant, stage),
+        Species::Cactus => cactus(plant, stage, &genes),
+        _ if stage == Stage::Sprout => vec![leaves(plant, "╲│╱", &genes)],
+        Species::Fern => fern(plant, stage, &genes),
+        Species::Sunflower | Species::Tulip => flower(plant, stage, &genes),
     }
 }
 
-fn leaf_color(plant: &Plant) -> Color {
-    if plant.is_thirsty() {
-        return DRY;
+/// Centers text in a row. Spaces are see-through.
+fn row(text: &str, color: Color) -> Row {
+    let mut row = [None; WIDTH];
+    let start = (WIDTH - text.chars().count()) / 2;
+    for (cell, symbol) in row[start..].iter_mut().zip(text.chars()) {
+        *cell = (symbol != ' ').then_some((symbol, color));
     }
-    match plant.species {
-        Species::Sunflower => Color::Rgb(70, 160, 60),
-        Species::Fern => Color::Rgb(50, 170, 95),
-        Species::Cactus => Color::Rgb(60, 145, 90),
-        Species::Tulip => Color::Rgb(95, 175, 90),
-    }
-}
-
-fn petal_color(species: Species) -> Color {
-    match species {
-        Species::Sunflower => Color::Rgb(255, 200, 40),
-        Species::Tulip => Color::Rgb(240, 80, 110),
-        Species::Cactus | Species::Fern => Color::Rgb(255, 130, 190),
-    }
+    row
 }
 
 /// Leaves that point up on a healthy plant hang down on a thirsty one.
-fn hanging(row: &str) -> String {
-    row.chars()
+fn leaves(plant: &Plant, text: &str, genes: &Genes) -> Row {
+    if !plant.is_thirsty() {
+        return row(text, genes.leaf);
+    }
+    let hanging: String = text
+        .chars()
         .map(|c| match c {
             '╲' => '╱',
             '╱' => '╲',
+            '╰' => '╭',
+            '╯' => '╮',
             other => other,
         })
+        .collect();
+    row(&hanging, genes.leaf)
+}
+
+fn flower(plant: &Plant, stage: Stage, genes: &Genes) -> Vec<Row> {
+    let is_tulip = plant.species == Species::Tulip;
+    let mut rows = match (stage, plant.is_thirsty()) {
+        (Stage::Mature, false) => {
+            vec![row(if is_tulip { "(^)" } else { "(●)" }, genes.leaf)]
+        }
+        (Stage::Mature, true) => {
+            drooping_head(if is_tulip { "(v)" } else { "(●)" }, genes, genes.leaf)
+        }
+        (Stage::Blooming, true) => {
+            drooping_head(if is_tulip { "▟█▙" } else { "(@)" }, genes, genes.petal)
+        }
+        (Stage::Blooming, false) => {
+            const SUNFLOWERS: [&[&str]; 3] = [
+                &["╲ │ ╱", "──(@)──", "╱ │ ╲"],
+                &["╲│╱", "──@──", "╱│╲"],
+                &["╲╲│╱╱", "══(@)══", "╱╱│╲╲"],
+            ];
+            const TULIPS: [&[&str]; 3] = [&["▚▲▞", "▜█▛"], &["▙▲▟", "▜█▛"], &["▙█▟", "▝█▘"]];
+            let head = if is_tulip { TULIPS } else { SUNFLOWERS }[genes.head];
+            head.iter().map(|text| row(text, genes.petal)).collect()
+        }
+        _ => vec![leaves(plant, "╲│╱", genes)],
+    };
+    rows.extend(genes.grown(plant).rev().map(|symbol| {
+        let text = match symbol {
+            'L' => "╰─│  ",
+            'R' => "  │─╯",
+            'P' => "╲│╱",
+            _ => "│",
+        };
+        leaves(plant, text, genes)
+    }));
+    rows
+}
+
+/// A thirsty flower bends over and hangs beside its stem.
+fn drooping_head(head: &str, genes: &Genes, color: Color) -> Vec<Row> {
+    let mut hanging = row("│", genes.leaf);
+    for (cell, symbol) in hanging[WIDTH / 2 + 1..].iter_mut().zip(head.chars()) {
+        *cell = Some((symbol, color));
+    }
+    vec![row("   ╭─╮ ", genes.leaf), hanging]
+}
+
+fn fern(plant: &Plant, stage: Stage, genes: &Genes) -> Vec<Row> {
+    let tip: &[&str] = match stage {
+        Stage::Seed | Stage::Sprout | Stage::Young => &["╲│╱"],
+        Stage::Mature => &["╲│╱", "╲╲│╱╱"],
+        // Full-grown ferns curl at the tip.
+        Stage::Blooming => [&["╭│╮", "╲╲│╱╱"], &["╭╮│╭╮", "╲│╱"], &["╲│╱", "╭╲│╱╮"]][genes.head],
+    };
+    let fronds = genes.grown(plant).rev().map(|symbol| match symbol {
+        '1' => "╲╲│╱╱",
+        '2' => " ╲╲│╱╱╱",
+        '3' => "╲╲╲│╱╱ ",
+        '4' => "╲╲╲│╱╱╱",
+        _ => "│",
+    });
+    tip.iter()
+        .copied()
+        .chain(fronds)
+        .map(|text| leaves(plant, text, genes))
         .collect()
 }
 
-fn leaves(plant: &Plant, row: &str) -> Line<'static> {
-    let text = if plant.is_thirsty() {
-        hanging(row)
-    } else {
-        row.to_string()
-    };
-    Line::from(text).fg(leaf_color(plant))
-}
-
-fn flower(plant: &Plant, stage: Stage) -> Vec<Line<'static>> {
-    let green = leaf_color(plant);
-    let petal = petal_color(plant.species);
-    let is_tulip = plant.species == Species::Tulip;
-    let traits = plant.traits();
-
-    // Thirsty flowers bend over and hang beside the stem.
-    let bent = |head: &'static str, color| {
-        vec![
-            Line::from("   ╭─╮ ").fg(green),
-            Line::from(vec![
-                Span::from("   │").fg(green),
-                Span::from(head).fg(color),
-            ]),
-        ]
-    };
-
-    let (mut lines, base_height) = match (stage, plant.is_thirsty()) {
-        (Stage::Seed | Stage::Sprout, _) => return vec![leaves(plant, "╲│╱")],
-        (Stage::Young, _) => (vec![leaves(plant, "╲│╱")], 2),
-        (Stage::Mature, false) if is_tulip => (vec![Line::from("(^)").fg(green)], 3),
-        (Stage::Mature, false) => (vec![Line::from("(●)").fg(green)], 4),
-        (Stage::Mature, true) if is_tulip => (bent("(v)", green), 1),
-        (Stage::Mature, true) => (bent("(●)", green), 2),
-        (Stage::Blooming, false) if is_tulip => (
-            vec![Line::from("▚▲▞").fg(petal), Line::from("▜█▛").fg(petal)],
-            3,
-        ),
-        (Stage::Blooming, false) => (
-            vec![
-                Line::from("╲ │ ╱").fg(petal),
-                Line::from("──(@)──").fg(petal),
-                Line::from("╱ │ ╲").fg(petal),
-            ],
-            4,
-        ),
-        (Stage::Blooming, true) if is_tulip => (bent("▟█▙", petal), 1),
-        (Stage::Blooming, true) => (bent("(@)", petal), 3),
-    };
-
-    let height = base_height + traits.extra_height;
-    lines.extend((0..height).map(|row| {
-        // Tulips have one pair of leaves at the bottom, sunflowers alternate.
-        if is_tulip {
-            return leaves(
-                plant,
-                if row + 1 == height {
-                    "╲│╱"
-                } else {
-                    "│"
-                },
-            );
-        }
-        let left = (row % 4 == 1) == traits.first_leaf_left;
-        leaves(
-            plant,
-            match (row % 2 == 1, left) {
-                (false, _) => "│",
-                (true, true) => "╰─│  ",
-                (true, false) => "  │─╯",
-            },
-        )
-    }));
-    lines
-}
-
-fn fern(plant: &Plant, stage: Stage) -> Vec<Line<'static>> {
-    let (rows, wide): (&[&str], &str) = match stage {
-        Stage::Seed | Stage::Sprout => (&["╲│╱"], ""),
-        Stage::Young => (&["╲│╱", "╲╲│╱╱"], ""),
-        Stage::Mature => (&["╲│╱", "╲╲│╱╱"], "╲╲│╱╱"),
-        Stage::Blooming => (&["╲│╱", "╲╲│╱╱", "╲╲╲│╱╱╱"], "╲╲╲│╱╱╱"),
-    };
-    let mut lines: Vec<_> = rows.iter().map(|row| leaves(plant, row)).collect();
-    if !wide.is_empty() {
-        let extra = 1 + plant.traits().extra_height;
-        lines.extend((0..extra).map(|_| leaves(plant, wide)));
-        lines.push(leaves(plant, "│"));
-    }
-    lines
-}
-
-fn cactus(plant: &Plant, stage: Stage) -> Vec<Line<'static>> {
-    let rows: &[&str] = match stage {
-        Stage::Seed | Stage::Sprout => &["▟█▙"],
-        Stage::Young => &["▟█▙", "███"],
-        Stage::Mature | Stage::Blooming => &["▟█▙", "█ ███ █", "▀▀███▀▀"],
-    };
+fn cactus(plant: &Plant, stage: Stage, genes: &Genes) -> Vec<Row> {
     // A thirsty cactus keeps its shape but loses its plumpness.
-    let body = |row: &str| {
-        let text = if plant.is_thirsty() {
-            row.replace('█', "▒")
-        } else {
-            row.to_string()
-        };
-        Line::from(text).fg(leaf_color(plant))
-    };
+    let body = if plant.is_thirsty() { '▒' } else { '█' };
+    let filled = |symbol| Some((if symbol == '█' { body } else { symbol }, genes.leaf));
+    let trunk: Row = row("███", genes.leaf).map(|cell| cell.and_then(|(c, _)| filled(c)));
 
-    let mut lines = Vec::new();
+    // Build from the ground up, then flip.
+    let height = match stage {
+        Stage::Seed | Stage::Sprout => 0,
+        Stage::Young => genes.grown(plant).count(),
+        // Even a short cactus visibly grows up.
+        Stage::Mature | Stage::Blooming => genes.grown(plant).count() + 1,
+    };
+    let mut rows = vec![trunk; height];
+    rows.push(row("▟█▙", genes.leaf).map(|cell| cell.and_then(|(c, _)| filled(c))));
+    for (arm, elbow, tip) in [(genes.left_arm, 1, 0), (genes.right_arm, 5, 6)] {
+        let Some(arm) = arm else { continue };
+        // Arms appear once the trunk has grown past them, and never outgrow it.
+        if arm.base >= height {
+            continue;
+        }
+        rows[arm.base][elbow] = filled('▀');
+        rows[arm.base][tip] = filled('▀');
+        for row in rows.iter_mut().skip(arm.base + 1).take(arm.length) {
+            row[tip] = filled('█');
+        }
+    }
     if stage == Stage::Blooming {
-        lines.push(Line::from("*").fg(petal_color(plant.species)).bold());
+        let flower = [" * ", "* *", "***"][genes.head];
+        rows.push(row(flower, genes.petal));
     }
-    lines.extend(rows.iter().map(|row| body(row)));
-    if matches!(stage, Stage::Mature | Stage::Blooming) {
-        let extra = 1 + plant.traits().extra_height;
-        lines.extend((0..extra).map(|_| body("███")));
-    }
-    lines
+    rows.reverse();
+    rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Healthy ages for each stage of the slowest and fastest species alike.
+    const DAY: f64 = 86_400.0;
+
+    fn plant(species: Species, seed: u64, days: f64, moisture: f64) -> Plant {
+        let mut plant = Plant::new(species, seed);
+        plant.age_secs = days * DAY;
+        plant.moisture = moisture;
+        plant
+    }
+
+    /// One healthy plant for each stage.
     fn at_every_stage(species: Species, seed: u64) -> Vec<Plant> {
         let mut plants: Vec<Plant> = Vec::new();
         for hour in 0..200 {
-            let mut plant = Plant::new(species, seed);
-            plant.age_secs = f64::from(hour) * 3600.0;
+            let plant = plant(species, seed, f64::from(hour) / 24.0, 1.0);
             if plants.last().is_none_or(|p| p.stage() != plant.stage()) {
                 plants.push(plant);
             }
@@ -192,42 +303,63 @@ mod tests {
         plants
     }
 
+    fn text(plant: &Plant) -> Vec<String> {
+        plant_rows(plant)
+            .iter()
+            .map(|row| row.iter().map(|c| c.map_or(' ', |(c, _)| c)).collect())
+            .collect()
+    }
+
     #[test]
     fn every_stage_looks_different() {
         for species in Species::ALL {
-            let shapes: Vec<_> = at_every_stage(species, 1).iter().map(plant_lines).collect();
-            for pair in shapes.windows(2) {
-                assert_ne!(pair[0], pair[1], "{species:?}");
+            for seed in 0..50 {
+                let shapes: Vec<_> = at_every_stage(species, seed).iter().map(text).collect();
+                for pair in shapes.windows(2) {
+                    assert_ne!(pair[0], pair[1], "{species:?} {seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_plant_keeps_its_look_and_others_look_different() {
+        for species in Species::ALL {
+            let look = |seed| plant_rows(&plant(species, seed, 30.0, 1.0));
+            assert_eq!(look(7), look(7));
+            let mut looks = Vec::new();
+            for seed in 0..40 {
+                let look = look(seed);
+                if !looks.contains(&look) {
+                    looks.push(look);
+                }
+            }
+            assert!(looks.len() >= 34, "{species:?}: only {}", looks.len());
+        }
+    }
+
+    #[test]
+    fn plants_only_ever_get_taller() {
+        for species in Species::ALL {
+            for seed in 0..30 {
+                let heights: Vec<_> = (0..400)
+                    .map(|step| plant_rows(&plant(species, seed, f64::from(step) / 50.0, 1.0)))
+                    .map(|rows| rows.len())
+                    .collect();
+                assert!(heights.is_sorted(), "{species:?} {seed}: {heights:?}");
+                assert!(*heights.last().unwrap() <= 13, "{species:?} {seed}");
             }
         }
     }
 
     #[test]
     fn thirst_changes_the_shape_not_just_the_color() {
-        let text = |plant: &Plant| -> Vec<String> {
-            plant_lines(plant).iter().map(Line::to_string).collect()
-        };
         for species in Species::ALL {
-            for mut plant in at_every_stage(species, 1).into_iter().skip(1) {
-                let healthy = text(&plant);
-                plant.moisture = 0.0;
-                assert_ne!(healthy, text(&plant), "{species:?} {:?}", plant.stage());
-            }
-        }
-    }
-
-    #[test]
-    fn rows_have_odd_widths_that_fit_a_spot() {
-        for species in Species::ALL {
-            for seed in 0..10 {
-                for mut plant in at_every_stage(species, seed) {
-                    for moisture in [1.0, 0.0] {
-                        plant.moisture = moisture;
-                        for line in plant_lines(&plant) {
-                            let width = line.width();
-                            assert!(width % 2 == 1 && width <= 7, "{species:?}: {line}");
-                        }
-                    }
+            for seed in 0..50 {
+                for mut plant in at_every_stage(species, seed).into_iter().skip(1) {
+                    let healthy = text(&plant);
+                    plant.moisture = 0.0;
+                    assert_ne!(healthy, text(&plant), "{species:?} {:?}", plant.stage());
                 }
             }
         }

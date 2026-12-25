@@ -8,38 +8,49 @@ use ratatui::{
 
 use crate::{
     app::App,
-    art::plant_lines,
-    plant::{Plant, Species},
-    scenery::Scene,
+    art::{Row, WIDTH, plant_rows},
+    color::{Rgb, Theme, color, mix},
+    plant::{Plant, Species, Stage},
+    scenery::{Canvas, Scene},
+    visitors,
 };
 
-const DRY_SOIL: (u8, u8, u8) = (135, 105, 75);
-const WET_SOIL: (u8, u8, u8) = (62, 40, 26);
+const DRY_SOIL: Rgb = (135, 105, 75);
+const WET_SOIL: Rgb = (62, 40, 26);
 const WATER: Color = Color::Rgb(90, 160, 230);
 const WARNING: Color = Color::Rgb(240, 180, 80);
 
 /// The widest plant plus a gap.
-const SPOT_WIDTH: u16 = 8;
+const SPOT_WIDTH: u16 = WIDTH as u16 + 1;
 
 pub fn draw(frame: &mut Frame, app: &App, scene: &Scene) {
+    let area = frame.area();
     let border = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(Color::Green))
         .title(Line::from(" Terminal Garden ").bold())
         .title_alignment(Alignment::Center)
-        .title_bottom(Line::from(" ←→ move · 1-4 plant · w water · x remove · q quit ").dim());
-    let inside = border.inner(frame.area());
-    frame.render_widget(border, frame.area());
+        .title_bottom(Line::from(keys(app, area.width.saturating_sub(2))).dim());
+    let inside = border.inner(area);
+    frame.render_widget(border, area);
 
+    // In a low window the text makes room for the plants.
+    let status_height = u16::from(inside.height >= 12);
+    let info_height = match inside.height {
+        0..7 => 0,
+        7..10 => 1,
+        _ => 2,
+    };
     let [status_area, sky_area, ground_area, info_area] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(status_height),
         Constraint::Fill(1),
         Constraint::Length(2),
-        Constraint::Length(2),
+        Constraint::Length(info_height),
     ])
     .areas(inside);
 
-    frame.render_widget(Line::from(status(app, scene)).centered(), status_area);
+    let status = Line::from(status(app, scene, inside.width));
+    frame.render_widget(status.centered(), status_area);
     scene.draw(frame.buffer_mut(), sky_area);
     frame.render_widget(Block::new().bg(soil_color(0.5)), ground_area);
 
@@ -47,16 +58,43 @@ pub fn draw(frame: &mut Frame, app: &App, scene: &Scene) {
     let columns = vec![Constraint::Fill(1); visible.len()];
     let sky_columns = Layout::horizontal(&columns).split(sky_area);
     let ground_columns = Layout::horizontal(&columns).split(ground_area);
+    let mut standing = Vec::new();
     for (column, index) in visible.enumerate() {
         let plant = app.garden.spots[index].as_ref();
         if let Some(plant) = plant {
-            draw_plant(frame, plant, scene, sky_columns[column], sky_area);
+            let spot = sky_columns[column];
+            let middle = i32::from(spot.x - sky_area.x) + i32::from(spot.width) / 2;
+            let height = i32::from(sky_area.height);
+            standing.push(StandingPlant::new(plant, scene, middle, height));
         }
         let selected = index == app.cursor;
         draw_ground(frame, plant, selected, scene, ground_columns[column]);
     }
 
-    frame.render_widget(Paragraph::new(info(app, scene)).centered(), info_area);
+    // Visitors fly behind the plants, so they never punch holes in them.
+    let blooms: Vec<_> = standing.iter().filter_map(|plant| plant.bloom).collect();
+    let plants = app.garden.plants().count();
+    let mut canvas = Canvas::new(frame.buffer_mut(), sky_area);
+    visitors::draw(&mut canvas, scene, plants, &blooms);
+    for plant in &standing {
+        plant.draw(&mut canvas);
+    }
+
+    let info = Paragraph::new(info(app, scene, inside.width));
+    frame.render_widget(info.centered(), info_area);
+
+    for cell in &mut frame.buffer_mut().content {
+        cell.fg = app.garden.theme.apply(cell.fg);
+        cell.bg = app.garden.theme.apply(cell.bg);
+    }
+}
+
+/// The longest of the texts that fits, or nothing. List the longest first.
+fn fit(width: u16, texts: impl IntoIterator<Item = String>) -> String {
+    texts
+        .into_iter()
+        .find(|text| Line::from(text.as_str()).width() <= usize::from(width))
+        .unwrap_or_default()
 }
 
 /// The spots that fit, scrolled so the cursor stays in view.
@@ -66,32 +104,50 @@ fn visible_spots(width: u16, spots: usize, cursor: usize) -> std::ops::Range<usi
     start..start + count
 }
 
-/// Stands the plant on the bottom of its spot, swaying in the wind. If it's too
-/// tall, the roots are cut off rather than the flower.
-fn draw_plant(frame: &mut Frame, plant: &Plant, scene: &Scene, spot: Rect, sky: Rect) {
-    let lines = plant_lines(plant);
-    let height = lines.len().min(usize::from(spot.height));
-    let phase = (plant.seed % 100) as f64;
-    // The top three rows lean as one piece, so flower heads keep their shape.
-    let bending = lines.len().saturating_sub(3) as f64;
+/// A plant placed in the sky area, swaying in the wind.
+struct StandingPlant {
+    /// Each row with the position of its left end.
+    rows: Vec<(i32, i32, Row)>,
+    /// Where its open flower is, if it has one.
+    bloom: Option<(i32, i32)>,
+}
 
-    for (row, line) in lines.iter().take(height).enumerate() {
-        let above_roots = (lines.len() - 1 - row) as f64;
-        let lean = match plant.species {
-            Species::Cactus => 0,
-            _ if bending == 0.0 => 0,
-            _ => scene.sway((above_roots / bending).min(1.0), phase),
+impl StandingPlant {
+    fn new(plant: &Plant, scene: &Scene, middle: i32, sky_height: i32) -> Self {
+        let rows = plant_rows(plant);
+        // If it's too tall, the roots are cut off rather than the flower.
+        let top = (sky_height - rows.len() as i32).max(0);
+        let phase = (plant.seed % 100) as f64;
+        // The top three rows lean as one piece, so flower heads keep their shape.
+        let bending = rows.len().saturating_sub(3) as f64;
+        let lean = |row: usize| {
+            if plant.species == Species::Cactus || bending == 0.0 {
+                return 0;
+            }
+            let above_roots = (rows.len() - 1 - row) as f64;
+            scene.sway((above_roots / bending).min(1.0), phase)
         };
-        // Only as wide as the plant, so its color doesn't spill onto rain or stars.
-        let width = line.width() as u16;
-        let left = spot.x + spot.width.saturating_sub(width) / 2;
-        let area = Rect {
-            x: left.saturating_add_signed(lean as i16),
-            y: spot.bottom() - (height - row) as u16,
-            width,
-            height: 1,
-        };
-        frame.render_widget(line, area.intersection(sky));
+
+        let has_flower = plant.stage() == Stage::Blooming && plant.species != Species::Fern;
+        let left = middle - (WIDTH / 2) as i32;
+        Self {
+            bloom: has_flower.then(|| (middle + lean(0), top + 1)),
+            rows: rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| (left + lean(i), top + i as i32, *row))
+                .collect(),
+        }
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        for (left, y, row) in &self.rows {
+            for (x, cell) in (*left..).zip(row) {
+                if let Some((symbol, color)) = cell {
+                    canvas.put(x, *y, *symbol, *color);
+                }
+            }
+        }
     }
 }
 
@@ -113,73 +169,124 @@ fn draw_ground(
 }
 
 fn soil_color(moisture: f64) -> Color {
-    let mix = |dry: u8, wet: u8| {
-        (f64::from(dry) + (f64::from(wet) - f64::from(dry)) * moisture).round() as u8
+    color(mix(DRY_SOIL, WET_SOIL, moisture))
+}
+
+/// The keys that do something right now.
+fn keys(app: &App, width: u16) -> String {
+    let texts = if app.confirm_remove {
+        [
+            " x remove · any other key: keep ",
+            " x again to remove ",
+            " x? ",
+        ]
+    } else if app.selected().is_some() {
+        [
+            " ←→ move · w water · x remove · t theme · q quit ",
+            " w water · x remove · q quit ",
+            " q quit ",
+        ]
+    } else {
+        [
+            " ←→ move · 1-4 plant · t theme · q quit ",
+            " 1-4 plant · q quit ",
+            " q quit ",
+        ]
     };
-    Color::Rgb(
-        mix(DRY_SOIL.0, WET_SOIL.0),
-        mix(DRY_SOIL.1, WET_SOIL.1),
-        mix(DRY_SOIL.2, WET_SOIL.2),
+    fit(width, texts.map(String::from))
+}
+
+fn status(app: &App, scene: &Scene, width: u16) -> String {
+    let count = app.garden.plants().count();
+    let thirsty = app.garden.plants().filter(|p| p.is_thirsty()).count();
+    let sky = format!("{} · {}", scene.sky().name(), scene.weather.name());
+    let mut extra = String::new();
+    if thirsty > 0 {
+        extra += &format!(" · {thirsty} thirsty");
+    }
+    if scene.speed != 1 {
+        extra += &format!(" · {}x", scene.speed);
+    }
+    let plants = format!("{count} plant{}", if count == 1 { "" } else { "s" });
+    let season = scene.season.name();
+    let theme = match app.garden.theme {
+        Theme::Natural => String::new(),
+        theme => format!(" · {} theme", theme.name()),
+    };
+    fit(
+        width,
+        [
+            format!("{season} · {sky} · {plants}{extra}{theme}"),
+            format!("{season} · {sky}{extra}"),
+            format!("{sky}{extra}"),
+            sky,
+        ],
     )
 }
 
-fn status(app: &App, scene: &Scene) -> String {
-    let count = app.garden.plants().count();
-    let thirsty = app.garden.plants().filter(|p| p.is_thirsty()).count();
-    let mut text = format!(
-        "{} · {} · {} · {count} plant{}",
-        scene.season.name(),
-        scene.sky().name(),
-        scene.weather.name(),
-        if count == 1 { "" } else { "s" }
-    );
-    if thirsty > 0 {
-        text += &format!(" · {thirsty} thirsty");
-    }
-    if scene.speed != 1 {
-        text += &format!(" · {}x", scene.speed);
-    }
-    text
-}
-
-/// The two-line panel about the selected spot.
-fn info(app: &App, scene: &Scene) -> Vec<Line<'static>> {
+/// The panel about the selected spot, most important line first.
+fn info(app: &App, scene: &Scene, width: u16) -> Vec<Line<'static>> {
+    let season = scene.season.name();
     let Some(plant) = app.selected() else {
         let in_season: String = Species::ALL
             .iter()
             .filter(|species| species.favorite_season() == scene.season)
-            .map(|species| format!("{} loves {}", species.name(), scene.season.name()))
+            .map(|species| format!("{} loves {season}", species.name()))
             .collect();
-        let choices: Vec<_> = Species::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, species)| format!("{} {}", i + 1, species.name()))
-            .collect();
-        return vec![Line::from(in_season), Line::from(choices.join(" · "))];
+        let choices = [
+            "1 Sunflower · 2 Fern · 3 Cactus · 4 Tulip",
+            "1 Sun 2 Fern 3 Cactus 4 Tulip",
+            "1 Sun 2 Fern 3 Cac 4 Tul",
+            "1-4 to plant",
+        ];
+        return vec![
+            Line::from(fit(width, choices.map(String::from))),
+            Line::from(fit(width, [in_season])),
+        ];
     };
 
-    let mut about = format!("{} · {}", plant.species.name(), plant.stage().name());
-    if let Some(secs) = plant.secs_to_next_stage(app.garden.time_secs()) {
-        about += &format!(" · next stage in {}", duration(secs));
-        if plant.species.favorite_season() == scene.season {
-            about += &format!(" · loves {}", scene.season.name());
-        }
-    }
+    let name = plant.species.name();
     if app.confirm_remove {
-        let question = format!("Press x again to remove this {}", plant.species.name());
-        return vec![Line::from(about), Line::from(question).fg(WARNING)];
+        let questions = [
+            format!("Press x again to remove this {name}"),
+            format!("Remove this {name}?"),
+            "Remove?".to_string(),
+        ];
+        return vec![Line::from(fit(width, questions)).fg(WARNING)];
     }
 
+    let stage = plant.stage().name();
+    let short = format!("{name} · {stage}");
+    let about = match plant.secs_to_next_stage(app.garden.time_secs()) {
+        Some(secs) => {
+            let left = duration(secs);
+            let full = format!("{short} · next stage in {left}");
+            let loves = if plant.species.favorite_season() == scene.season {
+                format!("{full} · loves {season}")
+            } else {
+                full.clone()
+            };
+            fit(width, [loves, full, format!("{short} · {left}"), short])
+        }
+        None => fit(width, [short]),
+    };
+
+    let percent = format!(" {:.0}%", plant.moisture * 100.0);
+    let warning = if plant.is_thirsty() {
+        let room = width.saturating_sub(16 + percent.len() as u16);
+        let texts = [" · thirsty, growing slowly", " · thirsty"];
+        fit(room, texts.map(String::from))
+    } else {
+        String::new()
+    };
     let filled = (plant.moisture * 10.0).round() as usize;
-    let mut water = vec![
+    let water = vec![
         Span::from("Water "),
         Span::from("█".repeat(filled)).fg(WATER),
         Span::from("░".repeat(10 - filled)).fg(WATER),
-        Span::from(format!(" {:.0}%", plant.moisture * 100.0)),
+        Span::from(percent),
+        Span::from(warning).fg(WARNING),
     ];
-    if plant.is_thirsty() {
-        water.push(Span::from(" · thirsty, growing slowly").fg(WARNING));
-    }
     vec![Line::from(about), Line::from(water)]
 }
 
@@ -333,6 +440,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn text_is_never_cut_off() {
+        let mut app = full_garden();
+        app.garden.spots[1] = None;
+        app.garden.spots[2].as_mut().unwrap().moisture = 0.1;
+        app.garden.spots[3].as_mut().unwrap().age_secs = 10_000.0;
+        for cursor in 0..SPOTS {
+            for confirm_remove in [false, true] {
+                app.cursor = cursor;
+                app.confirm_remove = confirm_remove && app.selected().is_some();
+                for width in 23..100 {
+                    let scene = scene(Weather::Clear, 0.0);
+                    assert!(!keys(&app, width).is_empty());
+                    assert!(!status(&app, &scene, width).is_empty());
+                    for line in info(&app, &scene, width) {
+                        assert!(line.width() <= usize::from(width), "{width}: {line}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn removal_is_always_announced() {
+        let mut app = new_app();
+        app.confirm_remove = true;
+        for (width, height) in [(80, 24), (30, 9), (22, 5), (8, 4)] {
+            let screen = screen(&app, width, height);
+            assert!(screen.contains(" x"), "{width}x{height}\n{screen}");
+        }
+    }
+
+    #[test]
+    fn the_theme_recolors_the_picture() {
+        let mut app = new_app();
+        let mut picture = |theme| {
+            app.garden.theme = theme;
+            let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+            let scene = scene(Weather::Clear, 0.0);
+            terminal.draw(|frame| draw(frame, &app, &scene)).unwrap();
+            terminal.backend().buffer()[(5, 5)].bg
+        };
+        assert_ne!(picture(Theme::Natural), picture(Theme::Sepia));
     }
 
     #[test]

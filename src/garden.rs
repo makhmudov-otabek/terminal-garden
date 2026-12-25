@@ -2,6 +2,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    color::Theme,
     plant::{Plant, Species},
     weather,
 };
@@ -22,6 +23,7 @@ pub struct Garden {
     /// How far a sped-up garden has run ahead of the real clock. Always 0 for a
     /// normal garden.
     ahead_secs: f64,
+    pub theme: Theme,
 }
 
 /// What a save file may contain: the current format, or the first version's
@@ -33,6 +35,8 @@ struct SavedGarden {
     last_updated: DateTime<Utc>,
     #[serde(default)]
     ahead_secs: f64,
+    #[serde(default)]
+    theme: Theme,
 }
 
 impl TryFrom<SavedGarden> for Garden {
@@ -53,6 +57,7 @@ impl TryFrom<SavedGarden> for Garden {
             spots,
             last_updated: saved.last_updated,
             ahead_secs: saved.ahead_secs,
+            theme: saved.theme,
         })
     }
 }
@@ -70,6 +75,7 @@ impl Garden {
             spots: with_plant_in_the_middle(Plant::new(Species::Sunflower, seed)),
             last_updated: now,
             ahead_secs: 0.0,
+            theme: Theme::default(),
         }
     }
 

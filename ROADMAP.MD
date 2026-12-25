@@ -67,11 +67,11 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 4: Make it beautiful
 
-- [ ] Procedurally grown plants, so no two look the same
-- [ ] Smooth color gradients for the sky
-- [ ] Visitors: butterflies by day, fireflies at night, bees near blooms
-- [ ] Color themes
-- [ ] Handle small terminals and resizing
+- [x] Procedurally grown plants, so no two look the same
+- [x] Smooth color gradients for the sky
+- [x] Visitors: butterflies by day, fireflies at night, bees near blooms
+- [x] Color themes
+- [x] Handle small terminals and resizing
 
 **Done when:** you want to leave it open just to look at it.
 
@@ -111,6 +111,8 @@ src/
   sky.rs       time of day
   weather.rs   weather and seasons
   scenery.rs   drawing the sky and weather
+  visitors.rs  butterflies, bees and fireflies
+  color.rs     blending colors, themes
   save.rs      loading and saving
   art.rs       what each plant looks like
   ui.rs        layout and drawing
@@ -127,4 +129,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 4: make it beautiful.
+Milestone 5: fed by your code.

@@ -1,11 +1,13 @@
 mod app;
 mod art;
+mod color;
 mod garden;
 mod plant;
 mod save;
 mod scenery;
 mod sky;
 mod ui;
+mod visitors;
 mod weather;
 
 use std::{

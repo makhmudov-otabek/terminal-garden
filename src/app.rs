@@ -45,6 +45,10 @@ impl App {
             KeyCode::Char('q') => return Outcome::Quit,
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Right => self.cursor = (self.cursor + 1).min(last),
+            KeyCode::Char('t') => {
+                self.garden.theme = self.garden.theme.next();
+                return Outcome::Changed;
+            }
             KeyCode::Char('w') => {
                 if let Some(plant) = spot {
                     plant.water();
@@ -119,6 +123,17 @@ mod tests {
             assert_eq!(press(&mut app, key), Outcome::Nothing);
         }
         assert!(app.selected().is_none());
+    }
+
+    #[test]
+    fn theme_changes_and_is_saved_with_the_garden() {
+        let mut app = app();
+        let before = app.garden.theme;
+        assert_eq!(press(&mut app, 't'), Outcome::Changed);
+        assert_ne!(app.garden.theme, before);
+        let text = serde_json::to_string(&app.garden).unwrap();
+        let loaded: Garden = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.theme, app.garden.theme);
     }
 
     #[test]
