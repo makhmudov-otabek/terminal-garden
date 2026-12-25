@@ -1,17 +1,20 @@
+mod app;
+mod art;
 mod garden;
 mod plant;
 mod save;
 mod sky;
 mod ui;
 
-use std::{io, process::ExitCode, time::Duration};
+use std::{io, path::Path, process::ExitCode, time::Duration};
 
 use chrono::{Local, Timelike, Utc};
 use ratatui::{
     DefaultTerminal,
-    crossterm::event::{self, Event, KeyCode, KeyEventKind},
+    crossterm::event::{self, Event, KeyEventKind},
 };
 
+use app::{App, Outcome};
 use garden::Garden;
 use sky::Sky;
 
@@ -70,7 +73,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
 
 fn start(speed: u32) -> io::Result<()> {
     let path = save::default_path(speed != 1)?;
-    let mut garden = match save::load(&path)? {
+    let garden = match save::load(&path)? {
         Some(garden) => garden,
         None => {
             // Save right away: even if the window is just closed, the planting
@@ -81,29 +84,35 @@ fn start(speed: u32) -> io::Result<()> {
         }
     };
 
+    let mut app = App::new(garden);
+
     // `init` switches to a full-screen view and also restores the terminal on a panic.
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, &mut garden, speed);
+    let result = run(&mut terminal, &mut app, &path, speed);
     // Restore before returning, so an error is printed to a normal terminal.
     ratatui::restore();
 
-    save::save(&path, &garden)?;
+    save::save(&path, &app.garden)?;
     result
 }
 
 /// The event loop: update, draw, wait for a key or the next tick, repeat until quit.
-fn run(terminal: &mut DefaultTerminal, garden: &mut Garden, speed: u32) -> io::Result<()> {
+fn run(terminal: &mut DefaultTerminal, app: &mut App, path: &Path, speed: u32) -> io::Result<()> {
     loop {
-        garden.advance_to(Utc::now(), speed);
+        app.garden.advance_to(Utc::now(), speed);
         let sky = Sky::at_hour(Local::now().hour());
-        terminal.draw(|frame| ui::draw(frame, garden, sky, speed))?;
+        terminal.draw(|frame| ui::draw(frame, app, sky, speed))?;
 
         if event::poll(TICK)?
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
-            && key.code == KeyCode::Char('q')
         {
-            return Ok(());
+            match app.handle_key(key.code) {
+                Outcome::Nothing => {}
+                // Save now, so closing the window can't undo what you did.
+                Outcome::Changed => save::save(path, &app.garden)?,
+                Outcome::Quit => return Ok(()),
+            }
         }
     }
 }

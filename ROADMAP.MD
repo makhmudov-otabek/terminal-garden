@@ -40,13 +40,13 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 2: A real garden
 
-- [ ] Several plants, each in its own spot
-- [ ] Move a cursor with the arrow keys
-- [ ] Plant a seed, water a plant, remove a plant
-- [ ] Soil moisture that drops over time
-- [ ] Thirsty plants droop and grow slowly, but don't die
-- [ ] 4 species, such as sunflower, fern, cactus and tulip
-- [ ] Info panel for the selected plant
+- [x] Several plants, each in its own spot
+- [x] Move a cursor with the arrow keys
+- [x] Plant a seed, water a plant, remove a plant
+- [x] Soil moisture that drops over time
+- [x] Thirsty plants droop and grow slowly, but don't die
+- [x] 4 species, such as sunflower, fern, cactus and tulip
+- [x] Info panel for the selected plant
 
 **Done when:** you can plant and look after a garden of mixed species.
 
@@ -110,7 +110,8 @@ src/
   plant.rs     species, stages and growth
   sky.rs       time of day, weather, seasons
   save.rs      loading and saving
-  ui.rs        all drawing
+  art.rs       what each plant looks like
+  ui.rs        layout and drawing
 ```
 
 Start with fewer files and split them up as they grow.
@@ -124,4 +125,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 2: a garden with several plants.
+Milestone 3: sky, weather and seasons.

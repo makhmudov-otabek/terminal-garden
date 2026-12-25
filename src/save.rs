@@ -87,7 +87,7 @@ mod tests {
         let path = folder.0.join("nested").join("garden.json");
         let mut garden = Garden::new(u64::MAX, Utc::now());
         save(&path, &garden).unwrap();
-        garden.plant.grow(1234.5);
+        garden.spots[0] = garden.spots[3].take();
         save(&path, &garden).unwrap();
         assert_eq!(load(&path).unwrap(), Some(garden));
     }

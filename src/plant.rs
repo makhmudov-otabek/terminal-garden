@@ -6,16 +6,54 @@ const MINUTE: f64 = 60.0;
 const HOUR: f64 = 60.0 * MINUTE;
 const DAY: f64 = 24.0 * HOUR;
 
+/// Below this much moisture a plant is thirsty.
+const THIRSTY_BELOW: f64 = 0.25;
+/// How fast a thirsty plant grows compared to a watered one.
+const THIRSTY_GROWTH: f64 = 0.25;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Species {
     Sunflower,
+    Fern,
+    Cactus,
+    Tulip,
 }
 
 impl Species {
+    pub const ALL: [Species; 4] = [
+        Species::Sunflower,
+        Species::Fern,
+        Species::Cactus,
+        Species::Tulip,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Species::Sunflower => "Sunflower",
+            Species::Fern => "Fern",
+            Species::Cactus => "Cactus",
+            Species::Tulip => "Tulip",
+        }
+    }
+
+    /// How long each stage takes compared to a sunflower.
+    fn slowness(self) -> f64 {
+        match self {
+            Species::Sunflower => 1.0,
+            Species::Fern => 0.75,
+            Species::Cactus => 2.0,
+            Species::Tulip => 0.5,
+        }
+    }
+
+    /// Seconds for freshly watered soil to dry out completely.
+    fn dries_in(self) -> f64 {
+        match self {
+            Species::Sunflower => 2.0 * DAY,
+            Species::Fern => 1.5 * DAY,
+            Species::Cactus => 10.0 * DAY,
+            Species::Tulip => 2.5 * DAY,
         }
     }
 }
@@ -40,7 +78,8 @@ impl Stage {
         }
     }
 
-    /// The age in seconds at which this stage ends, or `None` for the last one.
+    /// The age in seconds at which a sunflower leaves this stage, or `None` for
+    /// the last one.
     fn ends_at(self) -> Option<f64> {
         match self {
             Stage::Seed => Some(30.0 * MINUTE),
@@ -65,7 +104,15 @@ pub struct Traits {
 pub struct Plant {
     pub species: Species,
     pub seed: u64,
+    /// Seconds of healthy growth. Thirsty plants age more slowly.
     pub age_secs: f64,
+    /// How wet the soil is, from 0 to 1. Saves from before watering don't have it.
+    #[serde(default = "freshly_watered")]
+    pub moisture: f64,
+}
+
+fn freshly_watered() -> f64 {
+    1.0
 }
 
 impl Plant {
@@ -74,22 +121,44 @@ impl Plant {
             species,
             seed,
             age_secs: 0.0,
+            moisture: freshly_watered(),
         }
     }
 
-    pub fn grow(&mut self, secs: f64) {
-        self.age_secs += secs;
+    /// Lets time pass. The moment the plant becomes thirsty is worked out exactly,
+    /// so one long absence gives the same result as many short ticks.
+    pub fn pass_time(&mut self, secs: f64) {
+        let healthy = self.secs_until_thirsty().min(secs);
+        self.age_secs += healthy + (secs - healthy) * THIRSTY_GROWTH;
+        self.moisture = (self.moisture - secs / self.species.dries_in()).max(0.0);
+    }
+
+    pub fn water(&mut self) {
+        self.moisture = freshly_watered();
+    }
+
+    pub fn is_thirsty(&self) -> bool {
+        self.moisture < THIRSTY_BELOW
+    }
+
+    fn secs_until_thirsty(&self) -> f64 {
+        ((self.moisture - THIRSTY_BELOW) * self.species.dries_in()).max(0.0)
     }
 
     pub fn stage(&self) -> Stage {
+        let age = self.age_secs / self.species.slowness();
         [Stage::Seed, Stage::Sprout, Stage::Young, Stage::Mature]
             .into_iter()
-            .find(|stage| stage.ends_at().is_some_and(|end| self.age_secs < end))
+            .find(|stage| stage.ends_at().is_some_and(|end| age < end))
             .unwrap_or(Stage::Blooming)
     }
 
+    /// Real time until the next stage if the plant isn't watered again.
     pub fn secs_to_next_stage(&self) -> Option<f64> {
-        self.stage().ends_at().map(|end| end - self.age_secs)
+        let end = self.stage().ends_at()? * self.species.slowness();
+        let growth = end - self.age_secs;
+        let healthy = self.secs_until_thirsty().min(growth);
+        Some(healthy + (growth - healthy) / THIRSTY_GROWTH)
     }
 
     pub fn traits(&self) -> Traits {
@@ -105,6 +174,10 @@ impl Plant {
 mod tests {
     use super::*;
 
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 0.001
+    }
+
     #[test]
     fn stage_changes_exactly_at_each_boundary() {
         let cases = [
@@ -119,9 +192,22 @@ mod tests {
         ];
         for (age, expected) in cases {
             let mut plant = Plant::new(Species::Sunflower, 1);
-            plant.grow(age);
+            plant.age_secs = age;
             assert_eq!(plant.stage(), expected, "at age {age}");
         }
+    }
+
+    #[test]
+    fn species_grow_at_their_own_pace() {
+        let bloomed = |species, days| {
+            let mut plant = Plant::new(species, 1);
+            plant.age_secs = days * DAY;
+            plant.stage() == Stage::Blooming
+        };
+        assert!(bloomed(Species::Tulip, 1.5));
+        assert!(!bloomed(Species::Sunflower, 1.5));
+        assert!(!bloomed(Species::Cactus, 5.9));
+        assert!(bloomed(Species::Cactus, 6.0));
     }
 
     #[test]
@@ -129,5 +215,42 @@ mod tests {
         let traits = |seed| Plant::new(Species::Sunflower, seed).traits();
         assert_eq!(traits(42), traits(42));
         assert!((0..20).any(|seed| traits(seed) != traits(42)));
+    }
+
+    #[test]
+    fn dry_plants_grow_slowly_but_never_stop() {
+        // A sunflower is thirsty after 1.5 days, then grows at a quarter speed.
+        let mut plant = Plant::new(Species::Sunflower, 1);
+        plant.pass_time(5.5 * DAY);
+        assert!(plant.is_thirsty());
+        assert_eq!(plant.moisture, 0.0);
+        assert!(close(plant.age_secs, 2.5 * DAY));
+        plant.pass_time(100.0 * DAY);
+        assert_eq!(plant.stage(), Stage::Blooming);
+    }
+
+    #[test]
+    fn watering_restores_full_growth() {
+        let mut plant = Plant::new(Species::Fern, 1);
+        plant.pass_time(10.0 * DAY);
+        let age = plant.age_secs;
+        plant.water();
+        assert!(!plant.is_thirsty());
+        plant.pass_time(HOUR);
+        assert!(close(plant.age_secs, age + HOUR));
+    }
+
+    #[test]
+    fn next_stage_countdown_is_right_even_if_the_plant_dries_out() {
+        for species in Species::ALL {
+            let mut plant = Plant::new(species, 1);
+            while let Some(secs) = plant.secs_to_next_stage() {
+                let stage = plant.stage();
+                plant.pass_time(secs - 1.0);
+                assert_eq!(plant.stage(), stage, "{species:?} changed early");
+                plant.pass_time(1.01);
+                assert_ne!(plant.stage(), stage, "{species:?} changed late");
+            }
+        }
     }
 }
