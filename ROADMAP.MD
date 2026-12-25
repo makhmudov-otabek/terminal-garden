@@ -91,10 +91,10 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 6: Share it
 
-- [ ] README with a recording of the garden
-- [ ] `garden status` command that prints a one-line summary
-- [ ] Release build and `cargo install` support
-- [ ] Automatic tests and lint checks on GitHub
+- [x] README with a recording of the garden
+- [x] `terminal-garden status` command that prints a one-line summary
+- [x] Release build and `cargo install` support
+- [x] Automatic tests and lint checks on GitHub
 
 **Done when:** someone else can install it and grow their own.
 
@@ -131,4 +131,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 6: share it.
+All milestones are done. Pick something from the later ideas.

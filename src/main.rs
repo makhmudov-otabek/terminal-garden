@@ -37,11 +37,13 @@ use weather::Climate;
 const USAGE: &str = "\
 A small garden that grows in your terminal, even while it's closed.
 
-Usage: terminal-garden [--speed N]
+Usage: terminal-garden [status] [--speed N]
 
+  status      Print a one-line summary and exit
   --speed N   Grow N times faster (1 to 1000000), for testing.
               Uses a separate save, so your real garden is not affected.
-  --help      Show this help";
+  --help      Show this help
+  --version   Show the version";
 
 const TICK: Duration = Duration::from_millis(100);
 
@@ -52,12 +54,19 @@ const MAX_SKY_SPEED: u32 = 20_000;
 #[derive(Debug, PartialEq)]
 enum Command {
     Run { speed: u32 },
+    Status { speed: u32 },
     Help,
+    Version,
 }
 
 fn main() -> ExitCode {
     let result = match parse_args(std::env::args().skip(1)) {
         Ok(Command::Run { speed }) => start(speed).map_err(|error| error.to_string()),
+        Ok(Command::Status { speed }) => print_status(speed).map_err(|error| error.to_string()),
+        Ok(Command::Version) => {
+            println!("terminal-garden {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Ok(Command::Help) => {
             println!("{USAGE}");
             if let Ok(path) = config::default_path() {
@@ -81,9 +90,12 @@ fn main() -> ExitCode {
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut speed = 1;
+    let mut status = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(Command::Help),
+            "--version" | "-V" => return Ok(Command::Version),
+            "status" => status = true,
             "--speed" => {
                 speed = args
                     .next()
@@ -94,7 +106,23 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
             other => return Err(format!("unknown option: {other}")),
         }
     }
-    Ok(Command::Run { speed })
+    Ok(if status {
+        Command::Status { speed }
+    } else {
+        Command::Run { speed }
+    })
+}
+
+/// Prints how the garden is doing now. Only looks: nothing is saved.
+fn print_status(speed: u32) -> io::Result<()> {
+    let Some(mut garden) = save::load(&save::default_path(speed != 1)?)? else {
+        println!("no garden yet");
+        return Ok(());
+    };
+    garden.advance_to(Utc::now(), speed);
+    let scene = scene(&garden, speed, 0.0);
+    println!("{}", ui::status(&App::new(garden), &scene, u16::MAX));
+    Ok(())
 }
 
 fn start(speed: u32) -> io::Result<()> {
@@ -191,6 +219,12 @@ mod tests {
             Ok(Command::Run { speed: 1000 })
         );
         assert_eq!(parse(&["--help"]), Ok(Command::Help));
+        assert_eq!(parse(&["--version"]), Ok(Command::Version));
+        assert_eq!(parse(&["status"]), Ok(Command::Status { speed: 1 }));
+        assert_eq!(
+            parse(&["status", "--speed", "5"]),
+            Ok(Command::Status { speed: 5 })
+        );
     }
 
     #[test]

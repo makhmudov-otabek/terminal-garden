@@ -212,7 +212,7 @@ fn keys(app: &App, width: u16) -> String {
     fit(width, texts.map(String::from))
 }
 
-fn status(app: &App, scene: &Scene, width: u16) -> String {
+pub fn status(app: &App, scene: &Scene, width: u16) -> String {
     let count = app.garden.plants().count();
     let thirsty = app.garden.plants().filter(|p| p.is_thirsty()).count();
     let sky = format!("{} · {}", scene.sky().name(), scene.weather.name());
