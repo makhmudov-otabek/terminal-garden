@@ -57,23 +57,8 @@ fn describe(action: &str, path: &Path, error: io::Error) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TestFolder;
     use chrono::Utc;
-
-    /// A folder unique to one test, removed when the test ends.
-    struct TestFolder(PathBuf);
-
-    impl TestFolder {
-        fn new(name: &str) -> Self {
-            let id = std::process::id();
-            Self(std::env::temp_dir().join(format!("terminal-garden-{name}-{id}")))
-        }
-    }
-
-    impl Drop for TestFolder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn missing_save_is_not_an_error() {

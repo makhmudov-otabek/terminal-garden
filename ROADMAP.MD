@@ -79,11 +79,11 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 5: Fed by your code
 
-- [ ] Config file listing the git repositories to watch
-- [ ] Read new commits since the last visit
-- [ ] Commits give the garden sunlight or nutrients
-- [ ] Commit streaks unlock rare species
-- [ ] Limit the bonus per day, so many tiny commits don't break the balance
+- [x] Config file listing the git repositories to watch
+- [x] Read new commits since the last visit
+- [x] Commits give the garden sunlight or nutrients
+- [x] Commit streaks unlock rare species
+- [x] Limit the bonus per day, so many tiny commits don't break the balance
 
 **Done when:** a day of coding visibly changes the garden.
 
@@ -114,6 +114,8 @@ src/
   visitors.rs  butterflies, bees and fireflies
   color.rs     blending colors, themes
   save.rs      loading and saving
+  config.rs    settings file
+  code.rs      reading commits, streaks
   art.rs       what each plant looks like
   ui.rs        layout and drawing
 ```
@@ -129,4 +131,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 5: fed by your code.
+Milestone 6: share it.

@@ -50,6 +50,10 @@ pub fn draw(frame: &mut Frame, app: &App, scene: &Scene) {
     .areas(inside);
 
     let status = Line::from(status(app, scene, inside.width));
+    let status = match app.notice(scene.clock) {
+        Some(notice) => Line::from(shorten(notice, inside.width)).fg(WARNING),
+        None => status,
+    };
     frame.render_widget(status.centered(), status_area);
     scene.draw(frame.buffer_mut(), sky_area);
     frame.render_widget(Block::new().bg(soil_color(0.5)), ground_area);
@@ -89,6 +93,16 @@ pub fn draw(frame: &mut Frame, app: &App, scene: &Scene) {
     }
 }
 
+/// Cuts off the end of a text that is too long.
+fn shorten(text: &str, width: u16) -> String {
+    let width = usize::from(width);
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(width.saturating_sub(1)).collect();
+    start + "…"
+}
+
 /// The longest of the texts that fits, or nothing. List the longest first.
 fn fit(width: u16, texts: impl IntoIterator<Item = String>) -> String {
     texts
@@ -121,7 +135,7 @@ impl StandingPlant {
         // The top three rows lean as one piece, so flower heads keep their shape.
         let bending = rows.len().saturating_sub(3) as f64;
         let lean = |row: usize| {
-            if plant.species == Species::Cactus || bending == 0.0 {
+            if !plant.species.sways() || bending == 0.0 {
                 return 0;
             }
             let above_roots = (rows.len() - 1 - row) as f64;
@@ -187,11 +201,13 @@ fn keys(app: &App, width: u16) -> String {
             " q quit ",
         ]
     } else {
-        [
-            " ←→ move · 1-4 plant · t theme · q quit ",
-            " 1-4 plant · q quit ",
-            " q quit ",
-        ]
+        let last = app.garden.unlocked().len();
+        let texts = [
+            format!(" ←→ move · 1-{last} plant · t theme · q quit "),
+            format!(" 1-{last} plant · q quit "),
+            " q quit ".to_string(),
+        ];
+        return fit(width, texts);
     };
     fit(width, texts.map(String::from))
 }
@@ -203,6 +219,10 @@ fn status(app: &App, scene: &Scene, width: u16) -> String {
     let mut extra = String::new();
     if thirsty > 0 {
         extra += &format!(" · {thirsty} thirsty");
+    }
+    let streak = app.garden.code.current_streak(scene.today);
+    if streak > 0 {
+        extra += &format!(" · {streak}-day streak");
     }
     if scene.speed != 1 {
         extra += &format!(" · {}x", scene.speed);
@@ -228,20 +248,43 @@ fn status(app: &App, scene: &Scene, width: u16) -> String {
 fn info(app: &App, scene: &Scene, width: u16) -> Vec<Line<'static>> {
     let season = scene.season.name();
     let Some(plant) = app.selected() else {
-        let in_season: String = Species::ALL
+        let unlocked = app.garden.unlocked();
+        let list = |name: fn(Species) -> &'static str, gap: &str| {
+            let choices: Vec<_> = (1..)
+                .zip(&unlocked)
+                .map(|(key, species)| format!("{key} {}", name(*species)))
+                .collect();
+            choices.join(gap)
+        };
+        let choices = [
+            list(Species::name, " · "),
+            list(Species::short_name, " "),
+            format!("1-{} to plant", unlocked.len()),
+        ];
+
+        let in_season: Vec<_> = unlocked
             .iter()
             .filter(|species| species.favorite_season() == scene.season)
-            .map(|species| format!("{} loves {season}", species.name()))
+            .map(|species| species.name())
             .collect();
-        let choices = [
-            "1 Sunflower · 2 Fern · 3 Cactus · 4 Tulip",
-            "1 Sun 2 Fern 3 Cactus 4 Tulip",
-            "1 Sun 2 Fern 3 Cac 4 Tul",
-            "1-4 to plant",
-        ];
+        let verb = if in_season.len() == 1 {
+            "loves"
+        } else {
+            "love"
+        };
+        let in_season = format!("{} {verb} {season}", in_season.join(" and "));
+        // Once commits are coming in, say what the next streak brings.
+        let streak = app.garden.code.current_streak(scene.today);
+        let hints = match Species::ALL.get(unlocked.len()) {
+            Some(next) if streak > 0 => {
+                let next = format!("{} at a {}-day streak", next.name(), next.streak_needed());
+                vec![format!("{in_season} · {next}"), next]
+            }
+            _ => vec![in_season],
+        };
         return vec![
-            Line::from(fit(width, choices.map(String::from))),
-            Line::from(fit(width, [in_season])),
+            Line::from(fit(width, choices)),
+            Line::from(fit(width, hints)),
         ];
     };
 
@@ -323,6 +366,7 @@ mod tests {
             weather,
             clock,
             speed: 1,
+            today: chrono::NaiveDate::default(),
         }
     }
 
@@ -462,6 +506,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn long_news_keeps_its_beginning() {
+        assert_eq!(shorten("abc", 3), "abc");
+        assert_eq!(shorten("abcdef", 4), "abc…");
+        assert_eq!(shorten("абвгд", 3), "аб…");
     }
 
     #[test]

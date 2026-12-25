@@ -1,11 +1,15 @@
 mod app;
 mod art;
+mod code;
 mod color;
+mod config;
 mod garden;
 mod plant;
 mod save;
 mod scenery;
 mod sky;
+#[cfg(test)]
+mod testing;
 mod ui;
 mod visitors;
 mod weather;
@@ -14,6 +18,7 @@ use std::{
     io,
     path::Path,
     process::ExitCode,
+    sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 
@@ -24,6 +29,7 @@ use ratatui::{
 };
 
 use app::{App, Outcome};
+use code::Report;
 use garden::Garden;
 use scenery::Scene;
 use weather::Climate;
@@ -54,6 +60,12 @@ fn main() -> ExitCode {
         Ok(Command::Run { speed }) => start(speed).map_err(|error| error.to_string()),
         Ok(Command::Help) => {
             println!("{USAGE}");
+            if let Ok(path) = config::default_path() {
+                println!(
+                    "\nChoose the git repositories that feed your garden in\n{}",
+                    path.display()
+                );
+            }
             Ok(())
         }
         Err(message) => Err(format!("{message}\n\n{USAGE}")),
@@ -86,6 +98,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
 }
 
 fn start(speed: u32) -> io::Result<()> {
+    let config = config::load_or_create(&config::default_path()?)?;
     let path = save::default_path(speed != 1)?;
     let garden = match save::load(&path)? {
         Some(garden) => garden,
@@ -99,10 +112,11 @@ fn start(speed: u32) -> io::Result<()> {
     };
 
     let mut app = App::new(garden);
+    let reports = code::watch(config);
 
     // `init` switches to a full-screen view and also restores the terminal on a panic.
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, &mut app, &path, speed);
+    let result = run(&mut terminal, &mut app, &reports, &path, speed);
     // Restore before returning, so an error is printed to a normal terminal.
     ratatui::restore();
 
@@ -111,11 +125,23 @@ fn start(speed: u32) -> io::Result<()> {
 }
 
 /// The event loop: update, draw, wait for a key or the next tick, repeat until quit.
-fn run(terminal: &mut DefaultTerminal, app: &mut App, path: &Path, speed: u32) -> io::Result<()> {
+fn run(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    reports: &Receiver<Report>,
+    path: &Path,
+    speed: u32,
+) -> io::Result<()> {
     let started = Instant::now();
     loop {
+        let clock = started.elapsed().as_secs_f64();
+        for report in reports.try_iter() {
+            if app.receive(report, Local::now().date_naive(), clock) {
+                save::save(path, &app.garden)?;
+            }
+        }
         app.garden.advance_to(Utc::now(), speed);
-        let scene = scene(&app.garden, speed, started.elapsed());
+        let scene = scene(&app.garden, speed, clock);
         terminal.draw(|frame| ui::draw(frame, app, &scene))?;
 
         if event::poll(TICK)?
@@ -132,7 +158,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, path: &Path, speed: u32) -
     }
 }
 
-fn scene(garden: &Garden, speed: u32, running: Duration) -> Scene {
+fn scene(garden: &Garden, speed: u32, clock: f64) -> Scene {
     let shown: DateTime<Utc> = if speed > MAX_SKY_SPEED {
         Utc::now()
     } else {
@@ -143,8 +169,9 @@ fn scene(garden: &Garden, speed: u32, running: Duration) -> Scene {
         hour: f64::from(local.num_seconds_from_midnight()) / 3600.0,
         season: Climate::at(garden.time_secs()).season,
         weather: Climate::at(shown.timestamp() as f64).weather,
-        clock: running.as_secs_f64(),
+        clock,
         speed,
+        today: Local::now().date_naive(),
     }
 }
 

@@ -2,6 +2,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    code::CodeLog,
     color::Theme,
     plant::{Plant, Species},
     weather,
@@ -24,6 +25,9 @@ pub struct Garden {
     /// normal garden.
     ahead_secs: f64,
     pub theme: Theme,
+    pub code: CodeLog,
+    /// Hours of extra growth that no plant has used yet.
+    pub sunlight_hours: u32,
 }
 
 /// What a save file may contain: the current format, or the first version's
@@ -37,6 +41,10 @@ struct SavedGarden {
     ahead_secs: f64,
     #[serde(default)]
     theme: Theme,
+    #[serde(default)]
+    code: CodeLog,
+    #[serde(default)]
+    sunlight_hours: u32,
 }
 
 impl TryFrom<SavedGarden> for Garden {
@@ -58,6 +66,8 @@ impl TryFrom<SavedGarden> for Garden {
             last_updated: saved.last_updated,
             ahead_secs: saved.ahead_secs,
             theme: saved.theme,
+            code: saved.code,
+            sunlight_hours: saved.sunlight_hours,
         })
     }
 }
@@ -76,7 +86,18 @@ impl Garden {
             last_updated: now,
             ahead_secs: 0.0,
             theme: Theme::default(),
+            code: CodeLog::default(),
+            sunlight_hours: 0,
         }
+    }
+
+    /// The species that can be planted, in the order of their keys.
+    pub fn unlocked(&self) -> Vec<Species> {
+        let streak = self.code.longest_streak();
+        Species::ALL
+            .into_iter()
+            .filter(|species| species.streak_needed() <= streak)
+            .collect()
     }
 
     pub fn plants(&self) -> impl Iterator<Item = &Plant> {
@@ -108,6 +129,14 @@ impl Garden {
             }
         }
         self.ahead_secs += secs - real_secs;
+
+        // Sunlight waits in an empty garden until something is planted.
+        if self.plants().next().is_some() {
+            let hours = std::mem::take(&mut self.sunlight_hours);
+            for plant in self.spots.iter_mut().flatten() {
+                plant.age_secs += f64::from(hours) * 3600.0;
+            }
+        }
         self.last_updated = now;
     }
 }
@@ -169,6 +198,23 @@ mod tests {
             garden.advance_to(now, 1);
             assert_eq!(garden.time(), now);
         }
+    }
+
+    #[test]
+    fn sunlight_is_used_once_and_waits_for_a_plant() {
+        let mut garden = Garden::new(1, start());
+        garden.sunlight_hours = 3;
+        garden.advance_to(start(), 1);
+        garden.advance_to(start(), 1);
+        assert_eq!(first(&garden).age_secs, 3.0 * 3600.0);
+
+        garden.spots[MIDDLE_SPOT] = None;
+        garden.sunlight_hours = 2;
+        garden.advance_to(start(), 1);
+        assert_eq!(garden.sunlight_hours, 2);
+        garden.spots[0] = Some(Plant::new(Species::Fern, 1));
+        garden.advance_to(start(), 1);
+        assert_eq!(first(&garden).age_secs, 2.0 * 3600.0);
     }
 
     #[test]

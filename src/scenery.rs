@@ -3,6 +3,7 @@
 
 use std::f64::consts::PI;
 
+use chrono::NaiveDate;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -25,6 +26,8 @@ pub struct Scene {
     /// Seconds since the program started, for animation.
     pub clock: f64,
     pub speed: u32,
+    /// The real date, for commit streaks.
+    pub today: NaiveDate,
 }
 
 impl Scene {
@@ -298,6 +301,7 @@ mod tests {
             weather,
             clock,
             speed: 1,
+            today: NaiveDate::default(),
         }
     }
 

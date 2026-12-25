@@ -44,7 +44,8 @@ impl Genes {
         let rounds = match plant.species {
             Species::Sunflower => rng.random_range(3..=4),
             Species::Fern => rng.random_range(3..=5),
-            Species::Cactus | Species::Tulip => rng.random_range(2..=3),
+            Species::Moonflower => rng.random_range(3..=4),
+            Species::Cactus | Species::Tulip | Species::Bonsai => rng.random_range(2..=3),
         };
         let stem = grow(plant.species, rounds, &mut rng);
         let head = rng.random_range(0..3);
@@ -54,6 +55,8 @@ impl Genes {
             Species::Fern => [(50, 180, 100), (85, 185, 80), (40, 165, 125)],
             Species::Cactus => [(60, 155, 90), (90, 160, 85), (55, 145, 120)],
             Species::Tulip => [(95, 185, 90), (75, 170, 105), (120, 185, 80)],
+            Species::Moonflower => [(80, 150, 140), (95, 160, 120), (85, 140, 165)],
+            Species::Bonsai => [(75, 160, 75), (110, 165, 65), (60, 145, 100)],
         }
         .map(crate::color::color);
         let petals: [Color; 4] = match plant.species {
@@ -69,7 +72,13 @@ impl Genes {
                 (190, 120, 245),
                 (255, 210, 90),
             ],
-            Species::Cactus | Species::Fern => [
+            Species::Moonflower => [
+                (225, 230, 255),
+                (190, 205, 255),
+                (220, 190, 255),
+                (190, 245, 245),
+            ],
+            Species::Cactus | Species::Fern | Species::Bonsai => [
                 (255, 130, 190),
                 (255, 220, 100),
                 (250, 240, 240),
@@ -115,6 +124,8 @@ fn grow(species: Species, rounds: u32, rng: &mut ChaCha8Rng) -> String {
         Species::Tulip => &["SB", "SSB", "LB", "RB"],
         Species::Fern => &["1B", "2B", "3B", "4B"],
         Species::Cactus => &["SB", "SSB"],
+        Species::Moonflower => &["LB", "RB", "SB", "LRB"],
+        Species::Bonsai => &["LB", "RB", "SB"],
     };
     rewrite(start.to_string(), choices, rounds, rng).replace(BUD, "")
 }
@@ -144,7 +155,8 @@ pub fn plant_rows(plant: &Plant) -> Vec<Row> {
         Species::Cactus => cactus(plant, stage, &genes),
         _ if stage == Stage::Sprout => vec![leaves(plant, "╲│╱", &genes)],
         Species::Fern => fern(plant, stage, &genes),
-        Species::Sunflower | Species::Tulip => flower(plant, stage, &genes),
+        Species::Bonsai => bonsai(plant, stage, &genes),
+        Species::Sunflower | Species::Tulip | Species::Moonflower => flower(plant, stage, &genes),
     }
 }
 
@@ -177,27 +189,52 @@ fn leaves(plant: &Plant, text: &str, genes: &Genes) -> Row {
 }
 
 fn flower(plant: &Plant, stage: Stage, genes: &Genes) -> Vec<Row> {
-    let is_tulip = plant.species == Species::Tulip;
+    /// The bud, a drooping bud, a drooping flower, and three kinds of open flower.
+    type Heads = (
+        &'static str,
+        &'static str,
+        &'static str,
+        [&'static [&'static str]; 3],
+    );
+    const SUNFLOWER: Heads = (
+        "(●)",
+        "(●)",
+        "(@)",
+        [
+            &["╲ │ ╱", "──(@)──", "╱ │ ╲"],
+            &["╲│╱", "──@──", "╱│╲"],
+            &["╲╲│╱╱", "══(@)══", "╱╱│╲╲"],
+        ],
+    );
+    const TULIP: Heads = (
+        "(^)",
+        "(v)",
+        "▟█▙",
+        [&["▚▲▞", "▜█▛"], &["▙▲▟", "▜█▛"], &["▙█▟", "▝█▘"]],
+    );
+    const MOONFLOWER: Heads = (
+        "(·)",
+        "(·)",
+        "(○)",
+        [
+            &["╭╲│╱╮", "─(○)─", "╰╱│╲╯"],
+            &["* │ *", "─(○)─", "* │ *"],
+            &["·╲│╱·", "═(○)═", "·╱│╲·"],
+        ],
+    );
+    let (bud, drooping_bud, drooping_flower, flowers) = match plant.species {
+        Species::Tulip => TULIP,
+        Species::Moonflower => MOONFLOWER,
+        _ => SUNFLOWER,
+    };
     let mut rows = match (stage, plant.is_thirsty()) {
-        (Stage::Mature, false) => {
-            vec![row(if is_tulip { "(^)" } else { "(●)" }, genes.leaf)]
-        }
-        (Stage::Mature, true) => {
-            drooping_head(if is_tulip { "(v)" } else { "(●)" }, genes, genes.leaf)
-        }
-        (Stage::Blooming, true) => {
-            drooping_head(if is_tulip { "▟█▙" } else { "(@)" }, genes, genes.petal)
-        }
-        (Stage::Blooming, false) => {
-            const SUNFLOWERS: [&[&str]; 3] = [
-                &["╲ │ ╱", "──(@)──", "╱ │ ╲"],
-                &["╲│╱", "──@──", "╱│╲"],
-                &["╲╲│╱╱", "══(@)══", "╱╱│╲╲"],
-            ];
-            const TULIPS: [&[&str]; 3] = [&["▚▲▞", "▜█▛"], &["▙▲▟", "▜█▛"], &["▙█▟", "▝█▘"]];
-            let head = if is_tulip { TULIPS } else { SUNFLOWERS }[genes.head];
-            head.iter().map(|text| row(text, genes.petal)).collect()
-        }
+        (Stage::Mature, false) => vec![row(bud, genes.leaf)],
+        (Stage::Mature, true) => drooping_head(drooping_bud, genes, genes.leaf),
+        (Stage::Blooming, true) => drooping_head(drooping_flower, genes, genes.petal),
+        (Stage::Blooming, false) => flowers[genes.head]
+            .iter()
+            .map(|text| row(text, genes.petal))
+            .collect(),
         _ => vec![leaves(plant, "╲│╱", genes)],
     };
     rows.extend(genes.grown(plant).rev().map(|symbol| {
@@ -240,6 +277,43 @@ fn fern(plant: &Plant, stage: Stage, genes: &Genes) -> Vec<Row> {
         .chain(fronds)
         .map(|text| leaves(plant, text, genes))
         .collect()
+}
+
+fn bonsai(plant: &Plant, stage: Stage, genes: &Genes) -> Vec<Row> {
+    let bark = Color::Rgb(135, 95, 65);
+    let pot = Color::Rgb(170, 85, 60);
+    let blossom = stage == Stage::Blooming;
+    // Leaves are `█`, blossoms `*` and the trunk `┃`. Dry leaves thin out.
+    let paint = |text: &str| {
+        row(text, genes.leaf).map(|cell| {
+            cell.map(|(symbol, leaf)| match symbol {
+                '┃' => (symbol, bark),
+                '*' if blossom => (symbol, genes.petal),
+                '*' | '█' if plant.is_thirsty() => ('▒', leaf),
+                '*' => ('█', leaf),
+                other => (other, leaf),
+            })
+        })
+    };
+
+    let crown: &[&str] = match stage {
+        Stage::Seed | Stage::Sprout | Stage::Young => &["▟█▙"],
+        Stage::Mature | Stage::Blooming => [
+            &["▟█▙", "▟█*██*▙"],
+            &["▟█*█▙", "▜*██▛"],
+            &["▟█▙", "▟█*█*█▙"],
+        ][genes.head],
+    };
+    let mut rows: Vec<_> = crown.iter().map(|text| paint(text)).collect();
+    rows.extend(genes.grown(plant).rev().map(|symbol| {
+        paint(match symbol {
+            'L' => "▄█▄┃   ",
+            'R' => "   ┃▄█▄",
+            _ => "┃",
+        })
+    }));
+    rows.push(row("▜███▛", pot));
+    rows
 }
 
 fn cactus(plant: &Plant, stage: Stage, genes: &Genes) -> Vec<Row> {
@@ -293,7 +367,7 @@ mod tests {
     /// One healthy plant for each stage.
     fn at_every_stage(species: Species, seed: u64) -> Vec<Plant> {
         let mut plants: Vec<Plant> = Vec::new();
-        for hour in 0..200 {
+        for hour in 0..400 {
             let plant = plant(species, seed, f64::from(hour) / 24.0, 1.0);
             if plants.last().is_none_or(|p| p.stage() != plant.stage()) {
                 plants.push(plant);
@@ -342,7 +416,7 @@ mod tests {
     fn plants_only_ever_get_taller() {
         for species in Species::ALL {
             for seed in 0..30 {
-                let heights: Vec<_> = (0..400)
+                let heights: Vec<_> = (0..700)
                     .map(|step| plant_rows(&plant(species, seed, f64::from(step) / 50.0, 1.0)))
                     .map(|rows| rows.len())
                     .collect();

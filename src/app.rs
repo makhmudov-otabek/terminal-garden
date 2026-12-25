@@ -1,6 +1,8 @@
+use chrono::NaiveDate;
 use ratatui::crossterm::event::KeyCode;
 
 use crate::{
+    code::Report,
     garden::{Garden, MIDDLE_SPOT},
     plant::{Plant, Species},
 };
@@ -11,7 +13,14 @@ pub struct App {
     pub cursor: usize,
     /// Set after the first `x`, so one stray key can't remove days of growth.
     pub confirm_remove: bool,
+    /// News for the player, each with the clock time at which it disappears.
+    /// They are shown one after another.
+    notices: Vec<(String, f64)>,
+    /// Problems already shown, so they don't come back every minute.
+    known_problems: Vec<String>,
 }
+
+const NOTICE_SECS: f64 = 6.0;
 
 /// What the event loop should do after a key.
 #[derive(Debug, PartialEq, Eq)]
@@ -28,6 +37,8 @@ impl App {
             garden,
             cursor: MIDDLE_SPOT,
             confirm_remove: false,
+            notices: Vec::new(),
+            known_problems: Vec::new(),
         }
     }
 
@@ -35,9 +46,44 @@ impl App {
         self.garden.spots[self.cursor].as_ref()
     }
 
+    pub fn notice(&self, clock: f64) -> Option<&str> {
+        self.notices
+            .iter()
+            .find(|(_, until)| clock < *until)
+            .map(|(text, _)| text.as_str())
+    }
+
+    /// Takes in what was found in the repositories. Returns whether the garden
+    /// changed and should be saved.
+    pub fn receive(&mut self, report: Report, today: NaiveDate, clock: f64) -> bool {
+        let before = self.garden.clone();
+        let earned = self.garden.code.record(&report.days, today);
+        self.garden.sunlight_hours += earned;
+
+        let mut news = Vec::new();
+        if earned > 0 {
+            let s = if earned == 1 { "" } else { "s" };
+            news.push(format!("{earned} new commit{s}: +{earned}h of growth"));
+        }
+        for species in &self.garden.unlocked()[before.unlocked().len()..] {
+            news.push(format!("{} unlocked!", species.name()));
+        }
+        if report.problems != self.known_problems {
+            news.extend(report.problems.iter().cloned());
+            self.known_problems = report.problems;
+        }
+        self.notices.retain(|(_, until)| clock < *until);
+        for text in news {
+            let start = self.notices.last().map_or(clock, |(_, until)| *until);
+            self.notices.push((text, start + NOTICE_SECS));
+        }
+        self.garden != before
+    }
+
     pub fn handle_key(&mut self, key: KeyCode) -> Outcome {
         // Any key other than a second `x` cancels the removal.
         let confirmed = std::mem::take(&mut self.confirm_remove);
+        let unlocked = self.garden.unlocked();
         let last = self.garden.spots.len() - 1;
         let spot = &mut self.garden.spots[self.cursor];
 
@@ -63,7 +109,7 @@ impl App {
                 self.confirm_remove = true;
             }
             KeyCode::Char(key) if spot.is_none() => {
-                if let Some(species) = species_for(key) {
+                if let Some(species) = species_for(key, &unlocked) {
                     *spot = Some(Plant::new(species, rand::random()));
                     return Outcome::Changed;
                 }
@@ -75,9 +121,9 @@ impl App {
 }
 
 /// `1` is the first species, `2` the second, and so on.
-fn species_for(key: char) -> Option<Species> {
+fn species_for(key: char, unlocked: &[Species]) -> Option<Species> {
     let index = key.to_digit(10)?.checked_sub(1)?;
-    Species::ALL.get(index as usize).copied()
+    unlocked.get(index as usize).copied()
 }
 
 #[cfg(test)]
@@ -123,6 +169,48 @@ mod tests {
             assert_eq!(press(&mut app, key), Outcome::Nothing);
         }
         assert!(app.selected().is_none());
+    }
+
+    fn day(n: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 5, n).unwrap()
+    }
+
+    fn report(days: std::ops::RangeInclusive<u32>, problems: &[&str]) -> Report {
+        Report {
+            days: days.map(|n| (day(n), 2)).collect(),
+            problems: problems.iter().map(|p| p.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn commits_bring_sunlight_and_unlock_rare_species() {
+        let mut app = app();
+        app.garden.spots[0] = None;
+        app.cursor = 0;
+        assert_eq!(press(&mut app, '5'), Outcome::Nothing);
+
+        assert!(app.receive(report(8..=10, &[]), day(10), 0.0));
+        assert_eq!(app.garden.sunlight_hours, 2);
+        assert_eq!(app.notice(1.0), Some("2 new commits: +2h of growth"));
+        assert_eq!(app.notice(7.0), Some("Moonflower unlocked!"));
+        assert_eq!(app.notice(60.0), None);
+
+        assert_eq!(press(&mut app, '6'), Outcome::Nothing);
+        assert_eq!(press(&mut app, '5'), Outcome::Changed);
+        assert_eq!(app.selected().unwrap().species, Species::Moonflower);
+
+        // The same report a minute later is no news.
+        assert!(!app.receive(report(8..=10, &[]), day(10), 60.0));
+        assert_eq!(app.notice(61.0), None);
+    }
+
+    #[test]
+    fn a_problem_is_shown_once() {
+        let mut app = app();
+        app.receive(report(1..=1, &["Can't read x"]), day(10), 0.0);
+        assert_eq!(app.notice(1.0), Some("Can't read x"));
+        app.receive(report(1..=1, &["Can't read x"]), day(10), 60.0);
+        assert_eq!(app.notice(61.0), None);
     }
 
     #[test]

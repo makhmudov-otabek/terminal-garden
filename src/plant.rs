@@ -22,14 +22,19 @@ pub enum Species {
     Fern,
     Cactus,
     Tulip,
+    Moonflower,
+    Bonsai,
 }
 
 impl Species {
-    pub const ALL: [Species; 4] = [
+    /// Every species, common ones first and then by the streak they need.
+    pub const ALL: [Species; 6] = [
         Species::Sunflower,
         Species::Fern,
         Species::Cactus,
         Species::Tulip,
+        Species::Moonflower,
+        Species::Bonsai,
     ];
 
     pub fn name(self) -> &'static str {
@@ -38,17 +43,44 @@ impl Species {
             Species::Fern => "Fern",
             Species::Cactus => "Cactus",
             Species::Tulip => "Tulip",
+            Species::Moonflower => "Moonflower",
+            Species::Bonsai => "Bonsai",
         }
     }
 
-    /// The season in which this species grows fastest. Each season has one.
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Species::Sunflower => "Sun",
+            Species::Fern => "Fern",
+            Species::Cactus => "Cac",
+            Species::Tulip => "Tul",
+            Species::Moonflower => "Moon",
+            Species::Bonsai => "Bon",
+        }
+    }
+
+    /// Days in a row with a commit needed to unlock this species.
+    pub fn streak_needed(self) -> u32 {
+        match self {
+            Species::Sunflower | Species::Fern | Species::Cactus | Species::Tulip => 0,
+            Species::Moonflower => 3,
+            Species::Bonsai => 7,
+        }
+    }
+
+    /// The season in which this species grows fastest.
     pub fn favorite_season(self) -> Season {
         match self {
             Species::Tulip => Season::Spring,
-            Species::Sunflower => Season::Summer,
-            Species::Fern => Season::Autumn,
+            Species::Sunflower | Species::Moonflower => Season::Summer,
+            Species::Fern | Species::Bonsai => Season::Autumn,
             Species::Cactus => Season::Winter,
         }
+    }
+
+    /// Whether the wind can move it. Woody and thick plants stand still.
+    pub fn sways(self) -> bool {
+        !matches!(self, Species::Cactus | Species::Bonsai)
     }
 
     /// How long each stage takes compared to a sunflower.
@@ -58,6 +90,8 @@ impl Species {
             Species::Fern => 0.75,
             Species::Cactus => 2.0,
             Species::Tulip => 0.5,
+            Species::Moonflower => 1.5,
+            Species::Bonsai => 4.0,
         }
     }
 
@@ -68,6 +102,8 @@ impl Species {
             Species::Fern => 1.5 * DAY,
             Species::Cactus => 10.0 * DAY,
             Species::Tulip => 2.5 * DAY,
+            Species::Moonflower => 2.0 * DAY,
+            Species::Bonsai => 4.0 * DAY,
         }
     }
 }

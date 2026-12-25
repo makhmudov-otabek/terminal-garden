@@ -89,6 +89,7 @@ mod tests {
                 weather,
                 clock: f64::from(tick) / 10.0,
                 speed: 1,
+                today: chrono::NaiveDate::default(),
             };
             let mut buffer = Buffer::empty(area);
             draw(&mut Canvas::new(&mut buffer, area), &scene, plants, blooms);
