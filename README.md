@@ -74,6 +74,18 @@ The garden only reads your repositories, and never uses the network.
 winter · night · snow · 3 plants · 1 thirsty · 4-day streak
 ```
 
+## Performance
+
+Measured with 7 plants in the rain, on an Intel Core i7-12700H running Linux:
+
+| | Normal window (80×24) | Large window (200×55) |
+|---|---|---|
+| Memory | 3.7 MB | 4.5 MB |
+| Processor (of one core) | 0.5% | 1.9% |
+
+The program is a single file of about 1 MB. See the full results and how they were
+measured in [English](TEST_ENG.MD) or [Uzbek](TEST_UZ.MD).
+
 ## License
 
 [MIT](LICENSE)
