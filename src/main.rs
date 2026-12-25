@@ -3,12 +3,19 @@ mod art;
 mod garden;
 mod plant;
 mod save;
+mod scenery;
 mod sky;
 mod ui;
+mod weather;
 
-use std::{io, path::Path, process::ExitCode, time::Duration};
+use std::{
+    io,
+    path::Path,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
-use chrono::{Local, Timelike, Utc};
+use chrono::{DateTime, Local, Timelike, Utc};
 use ratatui::{
     DefaultTerminal,
     crossterm::event::{self, Event, KeyEventKind},
@@ -16,7 +23,8 @@ use ratatui::{
 
 use app::{App, Outcome};
 use garden::Garden;
-use sky::Sky;
+use scenery::Scene;
+use weather::Climate;
 
 const USAGE: &str = "\
 A small garden that grows in your terminal, even while it's closed.
@@ -27,7 +35,11 @@ Usage: terminal-garden [--speed N]
               Uses a separate save, so your real garden is not affected.
   --help      Show this help";
 
-const TICK: Duration = Duration::from_millis(250);
+const TICK: Duration = Duration::from_millis(100);
+
+/// Above this speed days would flash by several times a second, so the sky stays
+/// on the real clock instead.
+const MAX_SKY_SPEED: u32 = 20_000;
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -98,10 +110,11 @@ fn start(speed: u32) -> io::Result<()> {
 
 /// The event loop: update, draw, wait for a key or the next tick, repeat until quit.
 fn run(terminal: &mut DefaultTerminal, app: &mut App, path: &Path, speed: u32) -> io::Result<()> {
+    let started = Instant::now();
     loop {
         app.garden.advance_to(Utc::now(), speed);
-        let sky = Sky::at_hour(Local::now().hour());
-        terminal.draw(|frame| ui::draw(frame, app, sky, speed))?;
+        let scene = scene(&app.garden, speed, started.elapsed());
+        terminal.draw(|frame| ui::draw(frame, app, &scene))?;
 
         if event::poll(TICK)?
             && let Event::Key(key) = event::read()?
@@ -114,6 +127,22 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, path: &Path, speed: u32) -
                 Outcome::Quit => return Ok(()),
             }
         }
+    }
+}
+
+fn scene(garden: &Garden, speed: u32, running: Duration) -> Scene {
+    let shown: DateTime<Utc> = if speed > MAX_SKY_SPEED {
+        Utc::now()
+    } else {
+        garden.time()
+    };
+    let local = shown.with_timezone(&Local);
+    Scene {
+        hour: f64::from(local.num_seconds_from_midnight()) / 3600.0,
+        season: Climate::at(garden.time_secs()).season,
+        weather: Climate::at(shown.timestamp() as f64).weather,
+        clock: running.as_secs_f64(),
+        speed,
     }
 }
 

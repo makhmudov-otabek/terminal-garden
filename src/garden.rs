@@ -1,10 +1,17 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::plant::{Plant, Species};
+use crate::{
+    plant::{Plant, Species},
+    weather,
+};
 
 pub const SPOTS: usize = 7;
 pub const MIDDLE_SPOT: usize = SPOTS / 2;
+
+/// The most time one update can add: ten years. Everything has bloomed long before
+/// that, and it keeps a sped-up garden quick to open after a long break.
+const MAX_STEP_SECS: f64 = 10.0 * 365.0 * 24.0 * 3600.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "SavedGarden")]
@@ -12,6 +19,9 @@ pub struct Garden {
     /// One entry per spot, `None` where nothing is planted.
     pub spots: Vec<Option<Plant>>,
     last_updated: DateTime<Utc>,
+    /// How far a sped-up garden has run ahead of the real clock. Always 0 for a
+    /// normal garden.
+    ahead_secs: f64,
 }
 
 /// What a save file may contain: the current format, or the first version's
@@ -21,6 +31,8 @@ struct SavedGarden {
     spots: Option<Vec<Option<Plant>>>,
     plant: Option<Plant>,
     last_updated: DateTime<Utc>,
+    #[serde(default)]
+    ahead_secs: f64,
 }
 
 impl TryFrom<SavedGarden> for Garden {
@@ -40,6 +52,7 @@ impl TryFrom<SavedGarden> for Garden {
         Ok(Self {
             spots,
             last_updated: saved.last_updated,
+            ahead_secs: saved.ahead_secs,
         })
     }
 }
@@ -56,6 +69,7 @@ impl Garden {
         Self {
             spots: with_plant_in_the_middle(Plant::new(Species::Sunflower, seed)),
             last_updated: now,
+            ahead_secs: 0.0,
         }
     }
 
@@ -63,15 +77,31 @@ impl Garden {
         self.spots.iter().flatten()
     }
 
+    /// The date and time inside the garden, which decide its weather and season.
+    pub fn time(&self) -> DateTime<Utc> {
+        TimeDelta::try_milliseconds((self.ahead_secs * 1000.0) as i64)
+            .and_then(|ahead| self.last_updated.checked_add_signed(ahead))
+            .unwrap_or(self.last_updated)
+    }
+
+    /// The same as `time`, in seconds since 1970.
+    pub fn time_secs(&self) -> f64 {
+        self.time().timestamp_millis() as f64 / 1000.0
+    }
+
     /// Updates the garden by the time since the last update. The same step runs
     /// every tick and once at startup, which is how it catches up after being closed.
     pub fn advance_to(&mut self, now: DateTime<Utc>, speed: u32) {
         // `to_std` fails if the clock was moved back: skip growth, never undo it.
         let elapsed = (now - self.last_updated).to_std().unwrap_or_default();
-        let secs = elapsed.as_secs_f64() * f64::from(speed);
-        for plant in self.spots.iter_mut().flatten() {
-            plant.pass_time(secs);
+        let real_secs = elapsed.as_secs_f64().min(MAX_STEP_SECS);
+        let secs = (real_secs * f64::from(speed)).min(MAX_STEP_SECS);
+        for (climate, piece) in weather::pieces(self.time_secs(), secs) {
+            for plant in self.spots.iter_mut().flatten() {
+                plant.pass_time(piece, climate);
+            }
         }
+        self.ahead_secs += secs - real_secs;
         self.last_updated = now;
     }
 }
@@ -80,10 +110,13 @@ impl Garden {
 mod tests {
     use super::*;
     use crate::plant::Stage;
-    use chrono::TimeDelta;
 
     fn start() -> DateTime<Utc> {
         DateTime::from_timestamp(1_800_000_000, 0).unwrap()
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 0.01
     }
 
     fn first(garden: &Garden) -> &Plant {
@@ -94,15 +127,15 @@ mod tests {
     fn catches_up_after_being_closed() {
         let mut garden = Garden::new(1, start());
         garden.spots[0] = Some(Plant::new(Species::Tulip, 2));
-        garden.advance_to(start() + TimeDelta::hours(36), 1);
+        garden.advance_to(start() + TimeDelta::hours(37), 1);
         let stages: Vec<_> = garden.plants().map(Plant::stage).collect();
         assert_eq!(stages, [Stage::Blooming, Stage::Mature]);
     }
 
     #[test]
     fn many_small_steps_match_one_big_step() {
-        // Four days, so the sunflower dries out on the way.
-        let minutes = 4 * 24 * 60;
+        // Twelve days, so the sunflower dries out and sees changing weather.
+        let minutes = 12 * 24 * 60;
         let mut stepped = Garden::new(1, start());
         for minute in 1..=minutes {
             stepped.advance_to(start() + TimeDelta::minutes(minute), 1);
@@ -118,7 +151,25 @@ mod tests {
     fn speed_multiplies_growth() {
         let mut garden = Garden::new(1, start());
         garden.advance_to(start() + TimeDelta::seconds(10), 1000);
-        assert_eq!(first(&garden).age_secs, 10_000.0);
+        assert!(close(first(&garden).age_secs, 10_000.0));
+        assert_eq!(garden.time(), start() + TimeDelta::seconds(10_000));
+    }
+
+    #[test]
+    fn a_normal_garden_stays_on_the_real_clock() {
+        let mut garden = Garden::new(1, start());
+        for hours in [5, 2, 9000] {
+            let now = start() + TimeDelta::hours(hours);
+            garden.advance_to(now, 1);
+            assert_eq!(garden.time(), now);
+        }
+    }
+
+    #[test]
+    fn a_huge_absence_at_full_speed_is_safe() {
+        let mut garden = Garden::new(1, start());
+        garden.advance_to(start() + TimeDelta::days(20_000), 1_000_000);
+        assert_eq!(first(&garden).stage(), Stage::Blooming);
     }
 
     #[test]
@@ -130,7 +181,7 @@ mod tests {
         assert_eq!(first(&garden).age_secs, age);
         // Growth carries on from the corrected time.
         garden.advance_to(start() + TimeDelta::seconds(5), 1);
-        assert_eq!(first(&garden).age_secs, age + 5.0);
+        assert!(close(first(&garden).age_secs, age + 5.0));
     }
 
     #[test]

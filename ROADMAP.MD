@@ -54,12 +54,12 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 ## Milestone 3: Sky, weather and seasons
 
-- [ ] Sun and moon that move across the sky, and stars at night
-- [ ] Weather: clear, cloudy, rain, wind, snow
-- [ ] Rain waters the garden
-- [ ] Seasons based on the real date, with changing colors
-- [ ] Species that prefer certain seasons
-- [ ] Animation: swaying plants, falling rain and drifting snow
+- [x] Sun and moon that move across the sky, and stars at night
+- [x] Weather: clear, cloudy, rain, wind, snow
+- [x] Rain waters the garden
+- [x] Seasons based on the real date, with changing colors
+- [x] Species that prefer certain seasons
+- [x] Animation: swaying plants, falling rain and drifting snow
 
 **Done when:** the garden looks different depending on when you open it.
 
@@ -108,7 +108,9 @@ src/
   app.rs       app state and key handling
   garden.rs    the garden and its update step
   plant.rs     species, stages and growth
-  sky.rs       time of day, weather, seasons
+  sky.rs       time of day
+  weather.rs   weather and seasons
+  scenery.rs   drawing the sky and weather
   save.rs      loading and saving
   art.rs       what each plant looks like
   ui.rs        layout and drawing
@@ -125,4 +127,4 @@ Start with fewer files and split them up as they grow.
 
 ## Next step
 
-Milestone 3: sky, weather and seasons.
+Milestone 4: make it beautiful.

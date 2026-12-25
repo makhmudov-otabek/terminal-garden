@@ -10,10 +10,9 @@ use crate::{
     app::App,
     art::plant_lines,
     plant::{Plant, Species},
-    sky::Sky,
+    scenery::Scene,
 };
 
-const GRASS: Color = Color::Rgb(60, 120, 50);
 const DRY_SOIL: (u8, u8, u8) = (135, 105, 75);
 const WET_SOIL: (u8, u8, u8) = (62, 40, 26);
 const WATER: Color = Color::Rgb(90, 160, 230);
@@ -22,7 +21,7 @@ const WARNING: Color = Color::Rgb(240, 180, 80);
 /// The widest plant plus a gap.
 const SPOT_WIDTH: u16 = 8;
 
-pub fn draw(frame: &mut Frame, app: &App, sky: Sky, speed: u32) {
+pub fn draw(frame: &mut Frame, app: &App, scene: &Scene) {
     let border = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(Color::Green))
@@ -40,8 +39,8 @@ pub fn draw(frame: &mut Frame, app: &App, sky: Sky, speed: u32) {
     ])
     .areas(inside);
 
-    frame.render_widget(Line::from(status(app, sky, speed)).centered(), status_area);
-    frame.render_widget(Block::new().bg(sky_color(sky)), sky_area);
+    frame.render_widget(Line::from(status(app, scene)).centered(), status_area);
+    scene.draw(frame.buffer_mut(), sky_area);
     frame.render_widget(Block::new().bg(soil_color(0.5)), ground_area);
 
     let visible = visible_spots(inside.width, app.garden.spots.len(), app.cursor);
@@ -51,12 +50,13 @@ pub fn draw(frame: &mut Frame, app: &App, sky: Sky, speed: u32) {
     for (column, index) in visible.enumerate() {
         let plant = app.garden.spots[index].as_ref();
         if let Some(plant) = plant {
-            draw_plant(frame, plant, sky_columns[column]);
+            draw_plant(frame, plant, scene, sky_columns[column], sky_area);
         }
-        draw_ground(frame, plant, index == app.cursor, ground_columns[column]);
+        let selected = index == app.cursor;
+        draw_ground(frame, plant, selected, scene, ground_columns[column]);
     }
 
-    frame.render_widget(Paragraph::new(info(app)).centered(), info_area);
+    frame.render_widget(Paragraph::new(info(app, scene)).centered(), info_area);
 }
 
 /// The spots that fit, scrolled so the cursor stays in view.
@@ -66,24 +66,46 @@ fn visible_spots(width: u16, spots: usize, cursor: usize) -> std::ops::Range<usi
     start..start + count
 }
 
-/// Stands the plant on the bottom of `area`. If it's too tall, the roots are cut
-/// off rather than the flower.
-fn draw_plant(frame: &mut Frame, plant: &Plant, area: Rect) {
+/// Stands the plant on the bottom of its spot, swaying in the wind. If it's too
+/// tall, the roots are cut off rather than the flower.
+fn draw_plant(frame: &mut Frame, plant: &Plant, scene: &Scene, spot: Rect, sky: Rect) {
     let lines = plant_lines(plant);
-    let height = (lines.len() as u16).min(area.height);
-    let spot = Rect {
-        y: area.bottom() - height,
-        height,
-        ..area
-    };
-    frame.render_widget(Paragraph::new(lines).centered(), spot);
+    let height = lines.len().min(usize::from(spot.height));
+    let phase = (plant.seed % 100) as f64;
+    // The top three rows lean as one piece, so flower heads keep their shape.
+    let bending = lines.len().saturating_sub(3) as f64;
+
+    for (row, line) in lines.iter().take(height).enumerate() {
+        let above_roots = (lines.len() - 1 - row) as f64;
+        let lean = match plant.species {
+            Species::Cactus => 0,
+            _ if bending == 0.0 => 0,
+            _ => scene.sway((above_roots / bending).min(1.0), phase),
+        };
+        // Only as wide as the plant, so its color doesn't spill onto rain or stars.
+        let width = line.width() as u16;
+        let left = spot.x + spot.width.saturating_sub(width) / 2;
+        let area = Rect {
+            x: left.saturating_add_signed(lean as i16),
+            y: spot.bottom() - (height - row) as u16,
+            width,
+            height: 1,
+        };
+        frame.render_widget(line, area.intersection(sky));
+    }
 }
 
 /// The soil under one spot is darker the wetter it is.
-fn draw_ground(frame: &mut Frame, plant: Option<&Plant>, selected: bool, area: Rect) {
+fn draw_ground(
+    frame: &mut Frame,
+    plant: Option<&Plant>,
+    selected: bool,
+    scene: &Scene,
+    area: Rect,
+) {
     let marker = if selected { "▲" } else { "" };
     let ground = Paragraph::new(vec![
-        Line::from("▀".repeat(usize::from(area.width))).fg(GRASS),
+        Line::from("▀".repeat(usize::from(area.width))).fg(scene.grass_color()),
         Line::from(marker).fg(Color::White).bold(),
     ]);
     let moisture = plant.map_or(0.5, |plant| plant.moisture);
@@ -101,49 +123,47 @@ fn soil_color(moisture: f64) -> Color {
     )
 }
 
-fn sky_color(sky: Sky) -> Color {
-    match sky {
-        Sky::Dawn => Color::Rgb(120, 70, 95),
-        Sky::Day => Color::Rgb(35, 85, 135),
-        Sky::Dusk => Color::Rgb(95, 45, 75),
-        Sky::Night => Color::Rgb(12, 16, 40),
-    }
-}
-
-fn status(app: &App, sky: Sky, speed: u32) -> String {
+fn status(app: &App, scene: &Scene) -> String {
     let count = app.garden.plants().count();
     let thirsty = app.garden.plants().filter(|p| p.is_thirsty()).count();
     let mut text = format!(
-        "{} · {count} plant{}",
-        sky.name(),
+        "{} · {} · {} · {count} plant{}",
+        scene.season.name(),
+        scene.sky().name(),
+        scene.weather.name(),
         if count == 1 { "" } else { "s" }
     );
     if thirsty > 0 {
         text += &format!(" · {thirsty} thirsty");
     }
-    if speed != 1 {
-        text += &format!(" · {speed}x");
+    if scene.speed != 1 {
+        text += &format!(" · {}x", scene.speed);
     }
     text
 }
 
 /// The two-line panel about the selected spot.
-fn info(app: &App) -> Vec<Line<'static>> {
+fn info(app: &App, scene: &Scene) -> Vec<Line<'static>> {
     let Some(plant) = app.selected() else {
+        let in_season: String = Species::ALL
+            .iter()
+            .filter(|species| species.favorite_season() == scene.season)
+            .map(|species| format!("{} loves {}", species.name(), scene.season.name()))
+            .collect();
         let choices: Vec<_> = Species::ALL
             .iter()
             .enumerate()
             .map(|(i, species)| format!("{} {}", i + 1, species.name()))
             .collect();
-        return vec![
-            Line::from("Empty spot. Plant something:"),
-            Line::from(choices.join(" · ")),
-        ];
+        return vec![Line::from(in_season), Line::from(choices.join(" · "))];
     };
 
     let mut about = format!("{} · {}", plant.species.name(), plant.stage().name());
-    if let Some(secs) = plant.secs_to_next_stage() {
+    if let Some(secs) = plant.secs_to_next_stage(app.garden.time_secs()) {
         about += &format!(" · next stage in {}", duration(secs));
+        if plant.species.favorite_season() == scene.season {
+            about += &format!(" · loves {}", scene.season.name());
+        }
     }
     if app.confirm_remove {
         let question = format!("Press x again to remove this {}", plant.species.name());
@@ -176,12 +196,31 @@ fn duration(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::garden::{Garden, SPOTS};
-    use chrono::Utc;
+    use crate::{
+        garden::{Garden, SPOTS},
+        weather::{Season, Weather},
+    };
+    use chrono::DateTime;
     use ratatui::{Terminal, backend::TestBackend};
 
+    /// A new garden in January, when sunflowers grow at their normal speed.
+    fn new_app() -> App {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        App::new(Garden::new(1, now))
+    }
+
+    fn scene(weather: Weather, clock: f64) -> Scene {
+        Scene {
+            hour: 12.0,
+            season: Season::Winter,
+            weather,
+            clock,
+            speed: 1,
+        }
+    }
+
     fn full_garden() -> App {
-        let mut app = App::new(Garden::new(1, Utc::now()));
+        let mut app = new_app();
         for (i, spot) in app.garden.spots.iter_mut().enumerate() {
             let mut plant = Plant::new(Species::ALL[i % 4], i as u64);
             plant.age_secs = 1_000_000.0;
@@ -193,7 +232,7 @@ mod tests {
     fn screen(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| draw(frame, app, Sky::Day, 1))
+            .draw(|frame| draw(frame, app, &scene(Weather::Clear, 0.0)))
             .unwrap();
         terminal.backend().to_string()
     }
@@ -207,12 +246,12 @@ mod tests {
 
     #[test]
     fn shows_the_selected_plant() {
-        let app = App::new(Garden::new(1, Utc::now()));
+        let app = new_app();
         assert_shows(
             &app,
             &[
                 "Terminal Garden",
-                "day · 1 plant",
+                "winter · day · clear · 1 plant",
                 "Sunflower · seed · next stage in 30m",
                 "100%",
                 "q quit",
@@ -222,9 +261,15 @@ mod tests {
 
     #[test]
     fn shows_choices_thirst_and_removal() {
-        let mut app = App::new(Garden::new(1, Utc::now()));
+        let mut app = new_app();
         app.cursor = 0;
-        assert_shows(&app, &["1 Sunflower · 2 Fern · 3 Cactus · 4 Tulip"]);
+        assert_shows(
+            &app,
+            &[
+                "Cactus loves winter",
+                "1 Sunflower · 2 Fern · 3 Cactus · 4 Tulip",
+            ],
+        );
 
         app.cursor = crate::garden::MIDDLE_SPOT;
         app.garden.spots[app.cursor].as_mut().unwrap().moisture = 0.1;
@@ -251,6 +296,41 @@ mod tests {
             for height in 1..14 {
                 app.cursor = usize::from(width) % SPOTS;
                 screen(&app, width, height);
+            }
+        }
+    }
+
+    #[test]
+    fn swaying_plants_never_leave_the_sky() {
+        let app = full_garden();
+        for tick in 0..100 {
+            let scene = scene(Weather::Wind, f64::from(tick) / 5.0);
+            for width in [10, 24, 58, 80] {
+                let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
+                terminal.draw(|frame| draw(frame, &app, &scene)).unwrap();
+                let buffer = terminal.backend().buffer();
+                for y in 1..17 {
+                    assert_eq!(buffer[(0, y)].symbol(), "│");
+                    assert_eq!(buffer[(width - 1, y)].symbol(), "│");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plants_do_not_color_the_snow_around_them() {
+        let app = full_garden();
+        for tick in 0..50 {
+            let scene = scene(Weather::Snow, f64::from(tick));
+            let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+            terminal.draw(|frame| draw(frame, &app, &scene)).unwrap();
+            // The rows between the status line and the ground, inside the border.
+            let buffer = terminal.backend().buffer();
+            for (x, y) in (2..15).flat_map(|y| (1..79).map(move |x| (x, y))) {
+                let cell = &buffer[(x, y)];
+                if cell.symbol() == "·" {
+                    assert_eq!(cell.fg, Color::Rgb(230, 235, 245), "at {x}, {y}");
+                }
             }
         }
     }
