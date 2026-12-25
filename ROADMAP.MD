@@ -100,6 +100,18 @@ Each milestone ends with something you can run. Finish one before starting the n
 
 **You'll learn:** releases, documentation, CI
 
+## Milestone 7: New varieties
+
+- [x] Genes that a plant can pass on
+- [x] Cross two blooming plants into a new seed
+- [x] Hybrids of different species
+- [x] Color mutations
+- [x] Plants from older saves keep their look
+
+**Done when:** you can breed a plant that nobody has seen before.
+
+**You'll learn:** inheritance, optional data, keeping old saves working
+
 ## Planned structure
 
 ```text
@@ -116,6 +128,7 @@ src/
   save.rs      loading and saving
   config.rs    settings file
   code.rs      reading commits, streaks
+  genes.rs     looks, inheritance and crossing
   art.rs       what each plant looks like
   ui.rs        layout and drawing
 ```
@@ -124,7 +137,7 @@ Start with fewer files and split them up as they grow.
 
 ## Later ideas
 
-- Seeds that spread and cross into new varieties
+- Seeds that spread on their own, carried by bees
 - A journal of notable moments, such as first blooms
 - Real local weather
 - Visiting a friend's garden

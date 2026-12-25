@@ -4,6 +4,7 @@ mod code;
 mod color;
 mod config;
 mod garden;
+mod genes;
 mod plant;
 mod save;
 mod scenery;
@@ -163,6 +164,7 @@ fn run(
     let started = Instant::now();
     loop {
         let clock = started.elapsed().as_secs_f64();
+        app.clock = clock;
         for report in reports.try_iter() {
             if app.receive(report, Local::now().date_naive(), clock) {
                 save::save(path, &app.garden)?;

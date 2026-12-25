@@ -10,7 +10,7 @@ use crate::{
     app::App,
     art::{Row, WIDTH, plant_rows},
     color::{Rgb, Theme, color, mix},
-    plant::{Plant, Species, Stage},
+    plant::{Plant, Species},
     scenery::{Canvas, Scene},
     visitors,
 };
@@ -72,7 +72,12 @@ pub fn draw(frame: &mut Frame, app: &App, scene: &Scene) {
             standing.push(StandingPlant::new(plant, scene, middle, height));
         }
         let selected = index == app.cursor;
-        draw_ground(frame, plant, selected, scene, ground_columns[column]);
+        let marker = match (selected, app.pollen == Some(index)) {
+            (true, _) => "▲",
+            (false, true) => "*",
+            (false, false) => "",
+        };
+        draw_ground(frame, plant, marker, scene, ground_columns[column]);
     }
 
     // Visitors fly behind the plants, so they never punch holes in them.
@@ -142,7 +147,7 @@ impl StandingPlant {
             scene.sway((above_roots / bending).min(1.0), phase)
         };
 
-        let has_flower = plant.stage() == Stage::Blooming && plant.species != Species::Fern;
+        let has_flower = plant.is_blooming() && plant.genes().flower != Species::Fern;
         let left = middle - (WIDTH / 2) as i32;
         Self {
             bloom: has_flower.then(|| (middle + lean(0), top + 1)),
@@ -166,14 +171,7 @@ impl StandingPlant {
 }
 
 /// The soil under one spot is darker the wetter it is.
-fn draw_ground(
-    frame: &mut Frame,
-    plant: Option<&Plant>,
-    selected: bool,
-    scene: &Scene,
-    area: Rect,
-) {
-    let marker = if selected { "▲" } else { "" };
+fn draw_ground(frame: &mut Frame, plant: Option<&Plant>, marker: &str, scene: &Scene, area: Rect) {
     let ground = Paragraph::new(vec![
         Line::from("▀".repeat(usize::from(area.width))).fg(scene.grass_color()),
         Line::from(marker).fg(Color::White).bold(),
@@ -193,6 +191,24 @@ fn keys(app: &App, width: u16) -> String {
             " x remove · any other key: keep ",
             " x again to remove ",
             " x? ",
+        ]
+    } else if app.pollen == Some(app.cursor) {
+        [
+            " ←→ go to another blooming plant · c cancel ",
+            " ←→ second plant · c cancel ",
+            " c cancel ",
+        ]
+    } else if app.pollen.is_some() && app.selected().is_some_and(Plant::is_blooming) {
+        [
+            " ←→ move · c cross these two · q quit ",
+            " ←→ move · c cross ",
+            " c cross ",
+        ]
+    } else if app.selected().is_some_and(Plant::is_blooming) {
+        [
+            " ←→ move · w water · c cross · x remove · t theme · q quit ",
+            " w water · c cross · x remove ",
+            " q quit ",
         ]
     } else if app.selected().is_some() {
         [
@@ -288,7 +304,7 @@ fn info(app: &App, scene: &Scene, width: u16) -> Vec<Line<'static>> {
         ];
     };
 
-    let name = plant.species.name();
+    let name = plant.name();
     if app.confirm_remove {
         let questions = [
             format!("Press x again to remove this {name}"),
@@ -300,6 +316,10 @@ fn info(app: &App, scene: &Scene, width: u16) -> Vec<Line<'static>> {
 
     let stage = plant.stage().name();
     let short = format!("{name} · {stage}");
+    let generation = match plant.genes().generation {
+        0 | 1 => String::new(),
+        n => format!("{name} · generation {n} · {stage}"),
+    };
     let about = match plant.secs_to_next_stage(app.garden.time_secs()) {
         Some(secs) => {
             let left = duration(secs);
@@ -309,9 +329,11 @@ fn info(app: &App, scene: &Scene, width: u16) -> Vec<Line<'static>> {
             } else {
                 full.clone()
             };
-            fit(width, [loves, full, format!("{short} · {left}"), short])
+            let brief = format!("{stage} · {left}");
+            fit(width, [loves, full, format!("{short} · {left}"), brief])
         }
-        None => fit(width, [short]),
+        None if generation.is_empty() => fit(width, [short, stage.to_string()]),
+        None => fit(width, [generation, short, stage.to_string()]),
     };
 
     let percent = format!(" {:.0}%", plant.moisture * 100.0);

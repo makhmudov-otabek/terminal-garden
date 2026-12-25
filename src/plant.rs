@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::weather::{self, Climate, Season, Weather};
+use crate::{
+    genes::Genes,
+    weather::{self, Climate, Season, Weather},
+};
 
 const MINUTE: f64 = 60.0;
 const HOUR: f64 = 60.0 * MINUTE;
@@ -142,7 +145,7 @@ impl Stage {
 }
 
 /// Only what can't be worked out is stored: the stage follows from the age,
-/// and the looks follow from the seed.
+/// and the looks follow from the seed unless the plant was crossed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plant {
     pub species: Species,
@@ -152,6 +155,9 @@ pub struct Plant {
     /// How wet the soil is, from 0 to 1. Saves from before watering don't have it.
     #[serde(default = "freshly_watered")]
     pub moisture: f64,
+    /// Only for crossed plants. The others get theirs from the seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genes: Option<Genes>,
 }
 
 fn freshly_watered() -> f64 {
@@ -183,7 +189,28 @@ impl Plant {
             seed,
             age_secs: 0.0,
             moisture: freshly_watered(),
+            genes: None,
         }
+    }
+
+    pub fn genes(&self) -> Genes {
+        self.genes
+            .clone()
+            .unwrap_or_else(|| Genes::from_seed(self.species, self.seed))
+    }
+
+    /// The species, or both of them for a plant with another's flower.
+    pub fn name(&self) -> String {
+        match &self.genes {
+            Some(genes) if genes.flower != self.species => {
+                format!("{} × {}", self.species.name(), genes.flower.name())
+            }
+            _ => self.species.name().to_string(),
+        }
+    }
+
+    pub fn is_blooming(&self) -> bool {
+        self.stage() == Stage::Blooming
     }
 
     /// Lets time pass in a constant climate. The moment the plant becomes thirsty,

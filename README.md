@@ -35,6 +35,7 @@ Run `terminal-garden`. Your first sunflower is already planted.
 | `←` `→` | Choose a spot |
 | `1`–`6` | Plant something in an empty spot |
 | `w` | Water |
+| `c` | Cross two blooming plants |
 | `x` twice | Remove a plant |
 | `t` | Change the color theme |
 | `q` | Quit |
@@ -53,6 +54,15 @@ season. Rain waters the garden for you.
 
 To see it all quickly, run `terminal-garden --speed 2000`. It uses a separate garden,
 so your real one is safe.
+
+## Cross plants
+
+Press `c` on a blooming plant to take its pollen, then `c` on another one. Their seed
+goes into the nearest empty spot.
+
+The child grows the body of one parent and mixes in the other's genes: stem, leaves,
+flowers and colors. Different species can be crossed too, so you can grow a cactus
+with a tulip on top. Now and then a color appears that neither parent has.
 
 ## Feed it with commits
 
